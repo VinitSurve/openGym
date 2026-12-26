@@ -1,25 +1,68 @@
-// Failover for opengym.ch: a timer that puts this Worker in front of opengym.ch only while the
-// homelab is down (see worker.js). Built by cloudflare/build.sh, deployed by Workers Builds with:
-//   npx wrangler deploy -c cloudflare/wrangler.jsonc
-// Secret (dashboard → opengym → Settings → Variables and Secrets): CF_API_TOKEN
+// Cloudflare Workers configuration for openGym (Free plan, no R2, no custom domain).
+// Build static assets: bash cloudflare/build.sh
+// Deploy: npx wrangler deploy -c cloudflare/wrangler.jsonc
 {
+  "$schema": "../node_modules/wrangler/config-schema.json",
   "name": "opengym",
   "main": "worker.js",
   "compatibility_date": "2026-10-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": true,
   "assets": {
     "directory": "../dist",
     "binding": "ASSETS",
-    // while the route exists the Worker must run first, so it can still prefer the homelab
-    "run_worker_first": true
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*", "/.well-known/*"]
   },
-  // NO "routes" here on purpose: a permanent route puts every request through the Worker and
-  // uses up the free plan's 100,000 requests a day. The timer adds and removes the route itself.
-  "triggers": { "crons": ["* * * * *"] },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "opengym-db",
+      "database_id": "a6af1566-abdc-4447-9d2a-f025cb2161d7",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "kv_namespaces": [
+    {
+      "binding": "MEDIA_KV",
+      "id": "1e55429f1d44495896ef823bcc913443"
+    }
+  ],
+  "triggers": {
+    "crons": ["* * * * *"]
+  },
   "vars": {
-    "ZONE_ID": "1bc5adc37e669a8168a9cfa7333155e6",
-    "ROUTE_PATTERN": "opengym.ch/*",
-    "SCRIPT_NAME": "opengym",
-    "ORIGIN": "https://opengym.ch"
+    "RP_NAME": "openGym",
+    "FIRST_USER_ADMIN": "1",
+    "ALLOW_GUEST": "1",
+    "INVITE_ONLY": "0",
+    "PASSWORD_LOGIN": "1",
+    "API_TOKENS": "1",
+    "MEDIA_UPLOADS": "1",
+    "MEDIA_QUOTA_MB": "200",
+    "MEDIA_IMAGE_MAX_MB": "2",
+    "MEDIA_GIF_MAX_MB": "8",
+    "MEDIA_VIDEO_MAX_MB": "24",
+    "MEDIA_VIDEO_MAX_SEC": "60",
+    "MEDIA_AUDIO_MAX_MB": "2",
+    "MEDIA_GC_GRACE_DAYS": "14",
+    "MEDIA_UPLOADS_PER_HOUR": "600",
+    "TRAINERS": "1",
+    "LIBRARY": "1",
+    "INTEGRATIONS": "webhook",
+    "AUDIT_LOG": "1",
+    "AUDIT_MAX": "5000",
+    "AUDIT_DAYS": "90",
+    "AUDIT_IP": "net",
+    "SESSION_DAYS": "90"
   },
-  "workers_dev": true
+  "env": {
+    "dev": {
+      "vars": {
+        "RP_NAME": "openGym (Dev)",
+        "RP_ID": "localhost",
+        "ORIGIN": "http://localhost:8787"
+      }
+    }
+  }
 }

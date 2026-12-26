@@ -8,8 +8,8 @@ Branch: `cloudflare-native-migration`
 | Milestone | Description | Status | Completion |
 |---|---|---|---|
 | **Milestone 1** | Full Audit & Target Architecture | Completed | 100% |
-| **Milestone 2** | Cloudflare Infrastructure Setup | Pending | 0% |
-| **Milestone 3** | Backend Migration (Workers + D1 + KV) | Pending | 0% |
+| **Milestone 2** | Cloudflare Infrastructure Setup | Completed | 100% |
+| **Milestone 3** | Backend Migration (Workers + D1 + KV) | In Progress | 0% |
 | **Milestone 4** | Frontend & PWA Integration | Pending | 0% |
 | **Milestone 5** | Data Migration Tooling & Verification | Pending | 0% |
 | **Milestone 6** | Deployment & Secret Configuration | Pending | 0% |
@@ -25,3 +25,11 @@ Branch: `cloudflare-native-migration`
 - Verified static assets budget: `frontend/dist` (257 files, 52 MB) + `catalogue/media` (13,109 files, 215 MB) = ~13,366 files (< 20,000 Workers Free limit).
 - Verified baseline tests: `api npm test` (1,177/1,177 passing), `frontend npm run typecheck` (passing), `frontend npm run build` (passing).
 - Documented feature classification and free-tier architecture in `docs/ARCHITECTURE.md` and `docs/free-tier-limits.md`.
+
+### Milestone 2 — Cloudflare Infrastructure Setup (Completed)
+- Verified Cloudflare account (`533529cec05b1e13e87b7d363a210918`, Free plan; Wrangler OAuth token has no billing scope; existing `lucifer-staging-db` untouched).
+- Created Cloudflare D1 database `opengym-db` (`a6af1566-abdc-4447-9d2a-f025cb2161d7`, region `APAC`).
+- Created Cloudflare Workers KV namespace `opengym_media` (`1e55429f1d44495896ef823bcc913443`).
+- Configured `cloudflare/wrangler.jsonc` (`nodejs_compat`, `ASSETS` with `run_worker_first: ["/api/*", "/.well-known/*"]`, `DB`, `MEDIA_KV`, 1-minute Cron Trigger, `workers_dev: true`).
+- Created `cloudflare/build.sh`, `cloudflare/package.json`, and `cloudflare/_headers`.
+- Verified `bash cloudflare/build.sh` (13,367 files staged) and `npx wrangler deploy --dry-run -c cloudflare/wrangler.jsonc`.
