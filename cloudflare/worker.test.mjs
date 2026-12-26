@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import worker from './worker.js';
 import { createAppStorage, objectPathForKey, StorageError } from './src/storage.js';
+import { sweepAllMedia } from './src/media.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const MIGRATIONS_DIR = path.join(ROOT, 'cloudflare/migrations');
@@ -1170,5 +1171,33 @@ describe('Cloudflare Worker integration & security', () => {
       assert.equal(await env.DB.prepare('SELECT * FROM drive_connections WHERE user_id = ?').bind(memberUser.id).first(), null);
       assert.equal(await env.DB.prepare('SELECT * FROM progress_photos WHERE user_id = ?').bind(memberUser.id).first(), null);
     }
+  });
+
+  it('bounds hourly Cron sweepAllMedia to unreferenced media candidates and skips referenced objects', async () => {
+    const env = makeEnv();
+    const r1 = await call(env, 'POST', '/api/register/password', { body: { name: 'SweepU1', password: 'strong-password-123' } });
+    const r2 = await call(env, 'POST', '/api/register/password', { body: { name: 'SweepU2', password: 'strong-password-456' } });
+    const u1 = (await r1.json()).user;
+    const u2 = (await r2.json()).user;
+    const kv = createAppStorage(env);
+
+    const hKeep = crypto.createHash('sha256').update('keep-media').digest('hex');
+    const hDrop = crypto.createHash('sha256').update('drop-media').digest('hex');
+    await kv.put(`media:${u1.id}:${hKeep}`, new Uint8Array([1, 2, 3]), { metadata: { mime: 'image/png', ext: 'png', size: 3 } });
+    await kv.put(`media:${u2.id}:${hDrop}`, new Uint8Array([4, 5, 6]), { metadata: { mime: 'image/png', ext: 'png', size: 3 } });
+
+    const oldTs = Date.now() - 30 * 86400 * 1000;
+    await env.DB.prepare('INSERT INTO user_states (user_id, rev, state_json) VALUES (?, 1, ?)').bind(u1.id, JSON.stringify({ workouts: [] })).run();
+    await env.DB.prepare('INSERT INTO user_states (user_id, rev, state_json) VALUES (?, 1, ?)').bind(u2.id, JSON.stringify({ workouts: [] })).run();
+    // u1 is actively referenced (unreferenced_since IS NULL), u2 has expired unreferenced media
+    await env.DB.prepare('INSERT INTO media_objects (user_id, hash, ext, mime, size, kv_key, provider, unreferenced_since, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .bind(u1.id, hKeep, 'png', 'image/png', 3, `media:${u1.id}:${hKeep}`, 'memory', null, oldTs).run();
+    await env.DB.prepare('INSERT INTO media_objects (user_id, hash, ext, mime, size, kv_key, provider, unreferenced_since, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .bind(u2.id, hDrop, 'png', 'image/png', 3, `media:${u2.id}:${hDrop}`, 'memory', oldTs, oldTs).run();
+
+    const swept = await sweepAllMedia(env.DB, kv, { mediaLimits: { gcGraceDays: 14 } }, Date.now(), { maxUsers: 1, maxDeletes: 10 });
+    assert.equal(swept.removed, 1);
+    assert.ok(env.MEDIA_KV.store.has(`media:${u1.id}:${hKeep}`));
+    assert.equal(env.MEDIA_KV.store.has(`media:${u2.id}:${hDrop}`), false);
   });
 });

@@ -187,11 +187,18 @@ export function buildMigrationPlan(sourceDir, { includeAudit = true, includeSecr
     audit_log: 0,
   };
 
-  // 1. Users (check duplicate emails/nameKeys)
+  // 1. Users (check duplicate emails/nameKeys/legacy scrypt hashes)
   const validUids = new Set();
   const seenEmails = new Set();
+  let legacyScryptUsers = 0;
   for (const u of Array.isArray(db.users) ? db.users : []) {
     if (!u?.id || validUids.has(u.id)) continue;
+    if (typeof u.pw?.h === 'string' && u.pw.h.startsWith('$scrypt$')) {
+      legacyScryptUsers++;
+      warnings.push(
+        `User ${u.id} carries a legacy $scrypt$ hash (~45+ ms CPU vs Workers Free 10 ms limit); preserve hash and sign in via passkey, admin reset code (POST /api/admin/user/reset), or temporary Workers Paid window to rehash to PBKDF2-SHA256.`
+      );
+    }
     let email = u.email ? String(u.email).trim().toLowerCase() : null;
     if (email && seenEmails.has(email)) {
       warnings.push(`Duplicate email "${email}" on user ${u.id}; clearing duplicate email to preserve unique constraint.`);
@@ -314,7 +321,7 @@ export function buildMigrationPlan(sourceDir, { includeAudit = true, includeSecr
   }
 
   // 3. Per-user state files (`state-<uid>.json`)
-  const domainSummary = { workouts: 0, routines: 0, referencedMedia: 0, missingSourceMedia: 0, legacyProgressPhotosExcluded: 0 };
+  const domainSummary = { workouts: 0, routines: 0, referencedMedia: 0, missingSourceMedia: 0, legacyProgressPhotosExcluded: 0, legacyScryptUsers };
   const stateRefsByUser = new Map();
   const dayPhotoHashesByUser = new Map();
   for (const file of fs.readdirSync(sourceDir)) {

@@ -48,7 +48,19 @@ export function oidcRoutes({ db, secret, cfg }) {
     for (const c of cookies) h.append('Set-Cookie', c);
     return new Response(null, { status: 302, headers: h });
   };
-  const webLanding = (flow, q) => `${ocfg.appBase}/?${q}#/${flow && (flow.mode === 'link' || flow.mode === 'reauth') ? 'settings/account' : ''}`;
+  const resolveReturnOrigin = (request, rawRet) => {
+    const candidates = [rawRet, request?.headers?.get('referer'), request?.headers?.get('origin')];
+    for (const c of candidates) {
+      if (!c) continue;
+      try {
+        const u = new URL(String(c));
+        const o = u.origin.replace(/\/+$/, '');
+        if (cfg.allowedOriginSet?.has(o)) return o;
+      } catch { /* ignore */ }
+    }
+    return ocfg.appBase;
+  };
+  const webLanding = (flow, q) => `${flow?.retOrigin || ocfg.appBase}/?${q}#/${flow && (flow.mode === 'link' || flow.mode === 'reauth') ? 'settings/account' : ''}`;
   const finishError = (flow, code) => {
     if (flow?.mode === 'app') {
       return redirect(`${flow.app.ret}?error=${encodeURIComponent(code)}&astate=${encodeURIComponent(flow.app.astate)}`, [clearFlowCookie]);
@@ -143,7 +155,8 @@ export function oidcRoutes({ db, secret, cfg }) {
         }
         app = { ret, challenge, astate };
       }
-      const flow0 = { mode, app };
+      const retOrigin = resolveReturnOrigin(request, q.get('ret'));
+      const flow0 = { mode, app, retOrigin };
       if (await throttled(request)) return finishError(flow0, 'throttled');
       let uid = null;
       if (mode === 'link') {
@@ -173,7 +186,7 @@ export function oidcRoutes({ db, secret, cfg }) {
         db.prepare('DELETE FROM oidc_flows WHERE expires_at < ?').bind(now),
         db.prepare('INSERT INTO oidc_flows (state, data_json, expires_at) VALUES (?, ?, ?)').bind(
           state,
-          JSON.stringify({ mode, app, uid, nonce, verifier, bind: await sha256Base64Url(binding) }),
+          JSON.stringify({ mode, app, uid, retOrigin, nonce, verifier, bind: await sha256Base64Url(binding) }),
           now + FLOW_TTL_MS
         ),
       ]);
@@ -195,9 +208,10 @@ export function oidcRoutes({ db, secret, cfg }) {
       const q = new URL(request.url).searchParams;
       if (await throttled(request)) return finishError(null, 'throttled');
       const state = q.get('state') || '';
-      const flowRow = await db.prepare('SELECT * FROM oidc_flows WHERE state = ?').bind(state).first();
-      if (flowRow) await db.prepare('DELETE FROM oidc_flows WHERE state = ?').bind(state).run();
-      const flow = flowRow && flowRow.expires_at >= Date.now() ? JSON.parse(flowRow.data_json) : null;
+      const flowRow = state
+        ? await db.prepare('DELETE FROM oidc_flows WHERE state = ? RETURNING *').bind(state).first()
+        : null;
+      const flow = flowRow && Number(flowRow.expires_at) >= Date.now() ? JSON.parse(flowRow.data_json) : null;
       let bound = false;
       if (flow) {
         for (const v of cookieValues(request, FLOW_COOKIE)) {

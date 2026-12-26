@@ -200,13 +200,16 @@ export async function sweepUserMedia(db, kv, cfg, uid, { graceMs = cfg.mediaLimi
   return { removed, freedBytes, skipped: false };
 }
 
-export async function sweepAllMedia(db, kv, cfg, now = Date.now()) {
-  const { results } = await db.prepare('SELECT DISTINCT user_id FROM media_objects').all();
+export async function sweepAllMedia(db, kv, cfg, now = Date.now(), { maxUsers = 25, maxDeletes = 100 } = {}) {
+  const { results } = await db.prepare(
+    'SELECT user_id FROM media_objects WHERE unreferenced_since IS NOT NULL GROUP BY user_id ORDER BY MIN(unreferenced_since) ASC LIMIT ?'
+  ).bind(Math.max(1, Number(maxUsers) || 25)).all();
   let removed = 0, freedBytes = 0;
   for (const r of results || []) {
     const out = await sweepUserMedia(db, kv, cfg, r.user_id, { now });
     removed += out.removed;
     freedBytes += out.freedBytes;
+    if (removed >= maxDeletes) break;
   }
   return { removed, freedBytes };
 }
