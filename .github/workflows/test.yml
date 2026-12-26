@@ -609,7 +609,9 @@ jobs:
           (cd frontend && npm ci --ignore-scripts --no-audit --no-fund)
           (cd cloudflare && npm ci --ignore-scripts --no-audit --no-fund)
       - name: Syntax check Worker & migration scripts
-        run: node --check cloudflare/worker.js cloudflare/src/*.js scripts/cloudflare/*.mjs
+        run: |
+          node --check cloudflare/worker.js cloudflare/src/*.js scripts/cloudflare/*.mjs
+          diff -rq api/coach/core scripts/vercel/coach-core
       - name: Local D1 schema migrations (0001 + 0002), rollback & catalogue blocklist seed
         run: |
           yes | npx wrangler d1 migrations apply opengym-db --local --env= -c cloudflare/wrangler.jsonc

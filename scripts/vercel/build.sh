@@ -6,6 +6,18 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
+# Vercel excludes /api via .vercelignore so legacy Node endpoints are never deployed as Functions.
+# When /api is absent during a Vercel build, stage only the pure frontend-shared coach-core modules temporarily.
+if [ ! -d "api/coach/core" ]; then
+  if [ ! -d "scripts/vercel/coach-core" ]; then
+    echo "ERROR: Missing both api/coach/core and scripts/vercel/coach-core fallback" >&2
+    exit 1
+  fi
+  mkdir -p api/coach
+  cp -r scripts/vercel/coach-core api/coach/core
+  trap 'rm -rf api' EXIT
+fi
+
 if [ ! -d "node_modules" ]; then
   npm ci --ignore-scripts --no-audit --no-fund
 fi

@@ -14,6 +14,7 @@ client_secret*.json
 frontend/android
 frontend/ios
 frontend/pdf-samples
+/api
 api/test
 mcp
 helm
