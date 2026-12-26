@@ -33,3 +33,6 @@ Branch: `cloudflare-native-migration`
 - Configured `cloudflare/wrangler.jsonc` (`nodejs_compat`, `ASSETS` with `run_worker_first: ["/api/*", "/.well-known/*"]`, `DB`, `MEDIA_KV`, 1-minute Cron Trigger, `workers_dev: true`).
 - Created `cloudflare/build.sh`, `cloudflare/package.json`, and `cloudflare/_headers`.
 - Verified `bash cloudflare/build.sh` (13,367 files staged) and `npx wrangler deploy --dry-run -c cloudflare/wrangler.jsonc`.
+
+### Milestone 3 — Backend Migration (In Progress)
+- **Step 3.1 (D1 Schema & Migrations)**: Created `cloudflare/migrations/0001_initial.sql` (48 normalized tables + indexes), `cloudflare/migrations_rollback/0001_rollback.sql`, and `docs/database-schema.md`. Verified locally via `wrangler d1 migrations apply --local`.
