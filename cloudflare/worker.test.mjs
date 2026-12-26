@@ -768,7 +768,7 @@ describe('Cloudflare Worker integration & security', () => {
     });
     const cB = cookieFrom(rB);
 
-    // 1. OAuth PKCE connect + callback
+    // 1. OAuth PKCE connect + callback (callback binds to state-associated user without requiring session cookie)
     const connInit = await call(dEnv, 'POST', '/api/progress-photos/drive/connect', {
       cookie: cA,
       body: { redirectTo: '/#/progress-photos' },
@@ -778,17 +778,24 @@ describe('Cloudflare Worker integration & security', () => {
     const authParsed = new URL(authUrl);
     assert.equal(authParsed.searchParams.get('scope'), 'https://www.googleapis.com/auth/drive.file');
     const oauthState = authParsed.searchParams.get('state');
+    assert.ok(oauthState && oauthState.length >= 20);
 
-    // Cross-user OAuth callback attempt must fail!
-    const crossCb = await call(dEnv, 'GET', `/api/progress-photos/drive/callback?state=${encodeURIComponent(oauthState)}&code=authcode1`, { cookie: cB });
-    assert.equal(crossCb.status, 400);
+    // Invalid state fails without affecting connections
+    const badStateCb = await call(dEnv, 'GET', '/api/progress-photos/drive/callback?state=nonexistent-state&code=authcode0');
+    assert.equal(badStateCb.status, 400);
+    assert.equal((await badStateCb.json()).code, 'invalid-oauth-state');
 
-    // Re-initiate as User A and complete callback
-    const connInit2 = await call(dEnv, 'POST', '/api/progress-photos/drive/connect', { cookie: cA });
-    const state2 = new URL((await connInit2.json()).authUrl).searchParams.get('state');
-    const cbRes = await call(dEnv, 'GET', `/api/progress-photos/drive/callback?state=${encodeURIComponent(state2)}&code=authcode2`, { cookie: cA });
+    // Callback without session cookie succeeds and binds solely to state-associated User A (ignoring arbitrary user_id query param or foreign cookie)
+    const { user: uB } = await rB.json();
+    const cbRes = await call(dEnv, 'GET', `/api/progress-photos/drive/callback?state=${encodeURIComponent(oauthState)}&code=authcode2&user_id=${encodeURIComponent(uB.id)}`);
     assert.equal(cbRes.status, 302);
     assert.ok(cbRes.headers.get('location').includes('drive=connected'));
+    assert.equal(await dEnv.DB.prepare('SELECT * FROM drive_connections WHERE user_id = ?').bind(uB.id).first(), null);
+
+    // Replaying a consumed single-use state fails
+    const replayCb = await call(dEnv, 'GET', `/api/progress-photos/drive/callback?state=${encodeURIComponent(oauthState)}&code=authcode2`);
+    assert.equal(replayCb.status, 400);
+    assert.equal((await replayCb.json()).code, 'invalid-oauth-state');
 
     // Ensure tokens are sealed at rest in D1 and never returned in status JSON
     const connRow = await dEnv.DB.prepare('SELECT * FROM drive_connections WHERE user_id = ?').bind(uA.id).first();
@@ -942,13 +949,27 @@ describe('Cloudflare Worker integration & security', () => {
 
   it('supports allowlisted cross-origin Vercel frontend (CORS credentials, SameSite=None cookie, CSRF, and Drive OAuth redirect back)', async () => {
     const VERCEL_ORIGIN = 'https://opengym-preview.vercel.app';
+    const expectedChallengeByState = new Map();
     const xEnv = makeEnv({
       ALLOWED_ORIGINS: VERCEL_ORIGIN,
       GOOGLE_CLIENT_ID: 'client-id-test.apps.googleusercontent.com',
       GOOGLE_CLIENT_SECRET: 'super-secret-oauth-client-secret',
-      __driveFetch: async url => {
+      __driveFetch: async (url, init) => {
         const u = new URL(url);
         if (u.pathname === '/token') {
+          const params = new URLSearchParams(String(init?.body || ''));
+          const code = params.get('code') || '';
+          if (code === 'fail_exchange') {
+            return new Response(JSON.stringify({ error: 'invalid_grant', error_description: 'bad code' }), { status: 400 });
+          }
+          const expectedChallenge = expectedChallengeByState.get(code);
+          if (expectedChallenge) {
+            const verifier = params.get('code_verifier') || '';
+            const digest = crypto.createHash('sha256').update(verifier).digest('base64url');
+            if (digest !== expectedChallenge) {
+              return new Response(JSON.stringify({ error: 'invalid_grant', error_description: 'PKCE verification failed' }), { status: 400 });
+            }
+          }
           return new Response(JSON.stringify({ access_token: 'ya29.vc', refresh_token: '1//vc', expires_in: 3600 }), { status: 200 });
         }
         return new Response(JSON.stringify({ user: { emailAddress: 'v@gmail.com', permissionId: 'gp_1' } }), { status: 200 });
@@ -971,6 +992,7 @@ describe('Cloudflare Worker integration & security', () => {
     assert.ok((reg.headers.get('set-cookie') || '').includes('SameSite=None'));
     assert.equal(reg.headers.get('access-control-allow-credentials'), 'true');
     const vcCookie = cookieFrom(reg);
+    const { user: vcUser } = await reg.json();
 
     // Unlisted cross-origin write must still be rejected with 403 and no Allow-Credentials
     const evilOpt = await call(xEnv, 'OPTIONS', '/api/data', {
@@ -984,18 +1006,93 @@ describe('Cloudflare Worker integration & security', () => {
     });
     assert.equal(evilWrite.status, 403);
 
-    // Drive OAuth connect & callback redirect cleanly back to allowlisted Vercel origin
+    // Connect endpoint still requires authentication
+    assert.equal((await call(xEnv, 'POST', '/api/progress-photos/drive/connect')).status, 401);
+
+    // Expired state fails and creates no connection
+    const connExp = await call(xEnv, 'POST', '/api/progress-photos/drive/connect', {
+      cookie: vcCookie,
+      headers: { Origin: VERCEL_ORIGIN, 'Sec-Fetch-Site': 'cross-site' },
+      body: { redirectTo: `${VERCEL_ORIGIN}/#/progress-photos` },
+    });
+    const expState = new URL((await connExp.json()).authUrl).searchParams.get('state');
+    await xEnv.DB.prepare('UPDATE drive_oauth_states SET expires_at = ? WHERE state = ?').bind(Date.now() - 1000, expState).run();
+    const expCb = await call(xEnv, 'GET', `/api/progress-photos/drive/callback?state=${encodeURIComponent(expState)}&code=vc_exp`);
+    assert.equal(expCb.status, 400);
+    assert.equal((await expCb.json()).code, 'invalid-oauth-state');
+
+    // Incorrect PKCE verifier fails token exchange and creates no connection
+    const connPkce = await call(xEnv, 'POST', '/api/progress-photos/drive/connect', {
+      cookie: vcCookie,
+      headers: { Origin: VERCEL_ORIGIN, 'Sec-Fetch-Site': 'cross-site' },
+      body: { redirectTo: `${VERCEL_ORIGIN}/#/progress-photos` },
+    });
+    const pkceUrl = new URL((await connPkce.json()).authUrl);
+    const pkceState = pkceUrl.searchParams.get('state');
+    expectedChallengeByState.set('vc_bad_pkce', pkceUrl.searchParams.get('code_challenge'));
+    await xEnv.DB.prepare('UPDATE drive_oauth_states SET code_verifier = ? WHERE state = ?').bind('tampered_verifier_value', pkceState).run();
+    const badPkceCb = await call(xEnv, 'GET', `/api/progress-photos/drive/callback?state=${encodeURIComponent(pkceState)}&code=vc_bad_pkce`);
+    assert.equal(badPkceCb.status, 400);
+    assert.equal((await badPkceCb.json()).code, 'oauth-exchange-failed');
+    assert.equal(await xEnv.DB.prepare('SELECT * FROM drive_connections WHERE user_id = ?').bind(vcUser.id).first(), null);
+
+    // Token exchange failure does not create a connection
+    const connFail = await call(xEnv, 'POST', '/api/progress-photos/drive/connect', {
+      cookie: vcCookie,
+      headers: { Origin: VERCEL_ORIGIN, 'Sec-Fetch-Site': 'cross-site' },
+      body: { redirectTo: `${VERCEL_ORIGIN}/#/progress-photos` },
+    });
+    const failState = new URL((await connFail.json()).authUrl).searchParams.get('state');
+    const failCb = await call(xEnv, 'GET', `/api/progress-photos/drive/callback?state=${encodeURIComponent(failState)}&code=fail_exchange`);
+    assert.equal(failCb.status, 400);
+    assert.equal((await failCb.json()).code, 'oauth-exchange-failed');
+    assert.equal(await xEnv.DB.prepare('SELECT * FROM drive_connections WHERE user_id = ?').bind(vcUser.id).first(), null);
+
+    // Disabled user fails even with valid state
+    const connDis = await call(xEnv, 'POST', '/api/progress-photos/drive/connect', {
+      cookie: vcCookie,
+      headers: { Origin: VERCEL_ORIGIN, 'Sec-Fetch-Site': 'cross-site' },
+      body: { redirectTo: `${VERCEL_ORIGIN}/#/progress-photos` },
+    });
+    const disState = new URL((await connDis.json()).authUrl).searchParams.get('state');
+    await xEnv.DB.prepare('UPDATE users SET disabled = 1 WHERE id = ?').bind(vcUser.id).run();
+    const disCb = await call(xEnv, 'GET', `/api/progress-photos/drive/callback?state=${encodeURIComponent(disState)}&code=vc_dis`);
+    assert.equal(disCb.status, 403);
+    assert.equal((await disCb.json()).code, 'disabled');
+    await xEnv.DB.prepare('UPDATE users SET disabled = 0 WHERE id = ?').bind(vcUser.id).run();
+
+    // Missing user fails cleanly without FK error or token exchange
+    const connGhost = await call(xEnv, 'POST', '/api/progress-photos/drive/connect', {
+      cookie: vcCookie,
+      headers: { Origin: VERCEL_ORIGIN, 'Sec-Fetch-Site': 'cross-site' },
+      body: { redirectTo: `${VERCEL_ORIGIN}/#/progress-photos` },
+    });
+    const ghostState = new URL((await connGhost.json()).authUrl).searchParams.get('state');
+    await xEnv.DB.prepare('PRAGMA foreign_keys = OFF').run();
+    await xEnv.DB.prepare('UPDATE drive_oauth_states SET user_id = ? WHERE state = ?').bind('missing-user-id', ghostState).run();
+    await xEnv.DB.prepare('PRAGMA foreign_keys = ON').run();
+    const ghostCb = await call(xEnv, 'GET', `/api/progress-photos/drive/callback?state=${encodeURIComponent(ghostState)}&code=vc_ghost`);
+    assert.equal(ghostCb.status, 401);
+    assert.equal((await ghostCb.json()).code, 'invalid-oauth-user');
+
+    // Valid OAuth callback WITHOUT a session cookie succeeds, verifies PKCE, and redirects cleanly back to exact Vercel origin
     const conn = await call(xEnv, 'POST', '/api/progress-photos/drive/connect', {
       cookie: vcCookie,
       headers: { Origin: VERCEL_ORIGIN, 'Sec-Fetch-Site': 'cross-site' },
       body: { redirectTo: `${VERCEL_ORIGIN}/#/progress-photos` },
     });
     assert.equal(conn.status, 200);
-    const stateParam = new URL((await conn.json()).authUrl).searchParams.get('state');
-    const cb = await call(xEnv, 'GET', `/api/progress-photos/drive/callback?state=${encodeURIComponent(stateParam)}&code=vc1`, {
-      cookie: vcCookie,
-    });
+    const okUrl = new URL((await conn.json()).authUrl);
+    const stateParam = okUrl.searchParams.get('state');
+    expectedChallengeByState.set('vc1', okUrl.searchParams.get('code_challenge'));
+    const cb = await call(xEnv, 'GET', `/api/progress-photos/drive/callback?state=${encodeURIComponent(stateParam)}&code=vc1`);
     assert.equal(cb.status, 302);
-    assert.ok(cb.headers.get('location').startsWith(`${VERCEL_ORIGIN}/`), `Expected redirect back to Vercel, got ${cb.headers.get('location')}`);
+    const redirLoc = cb.headers.get('location') || '';
+    assert.ok(redirLoc.startsWith(`${VERCEL_ORIGIN}/`), `Expected redirect back to Vercel, got ${redirLoc}`);
+    assert.ok(redirLoc.includes('drive=connected'));
+    assert.ok(redirLoc.includes('#/progress-photos'));
+    const vcConn = await xEnv.DB.prepare('SELECT * FROM drive_connections WHERE user_id = ?').bind(vcUser.id).first();
+    assert.equal(vcConn?.status, 'connected');
+    assert.equal(vcConn?.google_email, 'v@gmail.com');
   });
 });

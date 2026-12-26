@@ -4,7 +4,7 @@ import { json, readBoundedBytes } from './http.js';
 import { sniffMediaBytes } from './media.js';
 import { windowTake } from './rate-limit.js';
 import { audit } from './audit.js';
-import { sessionOf } from './session.js';
+import { sessionOf, userRowToObj } from './session.js';
 
 const GOOGLE_AUTH_URL = 'https://accounts.google.com/o/oauth2/v2/auth';
 const GOOGLE_TOKEN_URL = 'https://oauth2.googleapis.com/token';
@@ -438,21 +438,24 @@ export function driveRoutes({ db, env, secret, cfg, fetchImpl = fetch }) {
     }, request, params),
 
     'GET /api/progress-photos/drive/callback': (request, params) => route(async req => {
-      const s = await sessionOf(req, db, secret, cfg);
-      if (!s) return json(401, { error: 'not signed in' });
       const url = new URL(req.url);
       const state = url.searchParams.get('state') || '';
       const code = url.searchParams.get('code') || '';
       const oauthErr = url.searchParams.get('error') || '';
       const now = Date.now();
       const stateRow = state
-        ? await db.prepare('SELECT * FROM drive_oauth_states WHERE state = ?').bind(state).first()
+        ? await db.prepare('DELETE FROM drive_oauth_states WHERE state = ? RETURNING *').bind(state).first()
         : null;
-      if (stateRow) {
-        await db.prepare('DELETE FROM drive_oauth_states WHERE state = ?').bind(state).run();
-      }
-      if (!stateRow || stateRow.user_id !== s.user.id || stateRow.expires_at < now) {
+      if (!stateRow || Number(stateRow.expires_at) < now) {
         throw new DriveError(400, 'invalid-oauth-state', 'Google Drive authorization state expired or mismatched.');
+      }
+      const userRow = await db.prepare('SELECT * FROM users WHERE id = ?').bind(stateRow.user_id).first();
+      const user = userRowToObj(userRow);
+      if (!user) {
+        throw new DriveError(401, 'invalid-oauth-user', 'Account for this Google Drive authorization was not found.');
+      }
+      if (user.disabled) {
+        throw new DriveError(403, 'disabled', 'this account has been disabled');
       }
       const resolvedRedirect = sanitizeRedirectTarget(stateRow.redirect_to, cfg);
       const targetUrl = new URL(resolvedRedirect.startsWith('/') ? cfg.origin + resolvedRedirect : resolvedRedirect);
@@ -484,10 +487,10 @@ export function driveRoutes({ db, env, secret, cfg, fetchImpl = fetch }) {
       }
 
       const existing = await db.prepare('SELECT sealed_refresh_token, root_folder_id FROM drive_connections WHERE user_id = ?')
-        .bind(s.user.id).first();
+        .bind(user.id).first();
       let refreshToken = tokenBody.refresh_token || '';
       if (!refreshToken && existing?.sealed_refresh_token) {
-        refreshToken = await openSealedText(await deriveSealKey(secret), existing.sealed_refresh_token, aadForUser(s.user.id)) || '';
+        refreshToken = await openSealedText(await deriveSealKey(secret), existing.sealed_refresh_token, aadForUser(user.id)) || '';
       }
       if (!refreshToken) {
         throw new DriveError(400, 'missing-refresh-token', 'Google did not issue a refresh token; please reconnect with consent.');
@@ -506,7 +509,7 @@ export function driveRoutes({ db, env, secret, cfg, fetchImpl = fetch }) {
       }
 
       const expiresIn = Math.max(60, Number(tokenBody.expires_in || 3600));
-      const sealed = await sealConnectionTokens(secret, s.user.id, {
+      const sealed = await sealConnectionTokens(secret, user.id, {
         refreshToken,
         accessToken: tokenBody.access_token,
       });
@@ -515,11 +518,11 @@ export function driveRoutes({ db, env, secret, cfg, fetchImpl = fetch }) {
         'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?) ' +
         'ON CONFLICT(user_id) DO UPDATE SET google_sub = excluded.google_sub, google_email = excluded.google_email, sealed_refresh_token = excluded.sealed_refresh_token, access_token_sealed = excluded.access_token_sealed, access_expires_at = excluded.access_expires_at, scope = excluded.scope, status = excluded.status, last_error = NULL, updated_at = excluded.updated_at',
       ).bind(
-        s.user.id, googleSub, googleEmail, sealed.sealedRefresh, sealed.sealedAccess,
+        user.id, googleSub, googleEmail, sealed.sealedRefresh, sealed.sealedAccess,
         now + expiresIn * 1000, DRIVE_SCOPE, existing?.root_folder_id || null, 'connected', now, now,
       ).run();
 
-      await audit(db, req, cfg, 'drive.connected', { user: s.user });
+      await audit(db, req, cfg, 'drive.connected', { user });
       targetUrl.searchParams.set('drive', 'connected');
       return Response.redirect(targetUrl.toString(), 302);
     }, request, params),
