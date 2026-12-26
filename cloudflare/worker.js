@@ -202,15 +202,22 @@ async function fetchStaticAsset(request, env) {
   if ((request.method === 'GET' || request.method === 'HEAD') && (path === '/site' || path === '/site/')) {
     return Response.redirect(url.origin + '/site.html' + url.search, 302);
   }
+  let res = null;
   if ((request.method === 'GET' || request.method === 'HEAD') && path !== '/') {
     const lastSeg = path.split('/').pop() || '';
     if (!lastSeg.includes('.')) {
       const idxUrl = new URL(path.replace(/\/+$/, '') + '/index.html', url.origin);
       const hit = await env.ASSETS.fetch(new Request(idxUrl.toString(), request));
-      if (hit.status !== 404) return hit;
+      if (hit.status !== 404) res = hit;
     }
   }
-  return env.ASSETS.fetch(request);
+  if (!res) res = await env.ASSETS.fetch(request);
+  if (path === '/demo' || path.startsWith('/demo/')) {
+    const h = new Headers(res.headers);
+    h.set('X-Frame-Options', 'SAMEORIGIN');
+    return new Response(res.body, { status: res.status, statusText: res.statusText, headers: h });
+  }
+  return res;
 }
 
 export default {

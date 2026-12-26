@@ -225,9 +225,10 @@ describe('Cloudflare Worker integration & security', () => {
     assert.equal(htmlRes.status, 200);
     assert.match(await htmlRes.text(), /openGym/);
 
-    // Restored parity routes: /demo/, /routines/, /site -> /site.html, /docs.html, and static .well-known
+    // Restored parity routes: /demo/ (SAMEORIGIN), /routines/, /site -> /site.html, /docs.html, and static .well-known
     const demoRes = await call(env, 'GET', '/demo/');
     assert.equal(demoRes.status, 200);
+    assert.equal(demoRes.headers.get('x-frame-options'), 'SAMEORIGIN');
     assert.match(await demoRes.text(), /openGym Demo/);
 
     const routinesRes = await call(env, 'GET', '/routines/');
