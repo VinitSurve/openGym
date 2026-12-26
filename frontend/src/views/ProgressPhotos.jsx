@@ -499,7 +499,7 @@ export default function ProgressPhotos() {
 
   const sub = allPhotos.length === 0
     ? t('Stored exclusively in your Google Drive')
-    : `${allPhotos.length} ${tn('photo', 'photos', allPhotos.length)} · ${days} ${tn('day', 'days', days)}`
+    : `${tn('{0} photo', '{0} photos', allPhotos.length)} · ${t('{0} days', days)}`
 
   return (
     <>
