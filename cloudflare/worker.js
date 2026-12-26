@@ -1,7 +1,7 @@
 // openGym Cloudflare Worker — full API + Static Assets + Cron Scheduler.
 import { originHint } from '../api/verify-error.js';
 import { currentConsent } from '../api/consent.js';
-import { buildConfig, getServerSecret } from './src/config.js';
+import { buildConfig, getServerSecret, ConfigError } from './src/config.js';
 import {
   HttpError, json, withCors, handleOptions, csrfOk,
 } from './src/http.js';
@@ -43,7 +43,16 @@ async function handleApi(request, env, ctx) {
   const db = env.DB;
   const kv = env.MEDIA_KV;
   const cfg = buildConfig(env, request.url);
-  const secret = await getServerSecret(env, db);
+  let secret;
+  try {
+    secret = await getServerSecret(env, db, request.url);
+  } catch (e) {
+    if (e instanceof ConfigError) {
+      console.error('worker config error:', e.code);
+      return json(e.status || 503, { ok: false, error: 'server misconfigured', code: e.code });
+    }
+    throw e;
+  }
 
   const onAfterWrite = async (uid, cur, next, extra = {}) => {
     if (cfg.mediaLimits.enabled) {
@@ -194,7 +203,16 @@ export default {
   async scheduled(event, env, ctx) {
     const db = env.DB;
     const cfg = buildConfig(env, env.ORIGIN || 'https://opengym.workers.dev');
-    const secret = await getServerSecret(env, db);
+    let secret;
+    try {
+      secret = await getServerSecret(env, db, cfg.origin);
+    } catch (e) {
+      if (e instanceof ConfigError) {
+        console.error('cron aborted due to config error:', e.code);
+        return;
+      }
+      throw e;
+    }
 
     ctx.waitUntil((async () => {
       await processDuePushTimersAndReminders(db, env, cfg).catch(e => console.error('cron push:', e));

@@ -30,26 +30,67 @@ export function mediaLimitsFromEnv(env) {
   };
 }
 
-let cachedSecret = null;
 let cachedVapid = null;
+const devSecretCache = new WeakMap();
 
-export async function getServerSecret(env, db) {
-  if (env.SERVER_SECRET && String(env.SERVER_SECRET).trim().length >= 16) {
-    return String(env.SERVER_SECRET).trim();
+export class ConfigError extends Error {
+  constructor(message, code = 'missing-server-secret') {
+    super(message);
+    this.status = 503;
+    this.code = code;
   }
-  if (cachedSecret) return cachedSecret;
+}
+
+export function isLocalDevEnv(env, requestUrl) {
+  if (env?.DEV_MODE === '1' || env?.ALLOW_INSECURE_LOCAL_SECRET === '1') return true;
+  const envName = String(env?.ENVIRONMENT || '').trim().toLowerCase();
+  if (envName === 'production' || envName === 'staging') return false;
+  if (env?.RP_ID && String(env.RP_ID).trim() !== 'localhost') return false;
+  const origin = env?.ORIGIN ? String(env.ORIGIN).trim() : String(requestUrl || '');
+  return /^http:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?(?:\/|$)/i.test(origin);
+}
+
+function isValidSecret(raw, minLen) {
+  if (typeof raw !== 'string') return false;
+  const s = raw.trim();
+  if (s.length < minLen) return false;
+  if (/^(.)\1+$/.test(s)) return false;
+  const low = s.toLowerCase();
+  if (['changeme', 'secret', 'password', 'default', 'placeholder'].includes(low)) return false;
+  return true;
+}
+
+export async function getServerSecret(env, db, requestUrl = '') {
+  const localDev = isLocalDevEnv(env, requestUrl);
+  const raw = env?.SERVER_SECRET;
+  if (raw != null && String(raw).trim() !== '') {
+    const trimmed = String(raw).trim();
+    const minLen = localDev ? 16 : 32;
+    if (!isValidSecret(trimmed, minLen)) {
+      throw new ConfigError(`SERVER_SECRET is invalid (requires >= ${minLen} non-trivial characters)`, 'invalid-server-secret');
+    }
+    return trimmed;
+  }
+
+  // Production and staging MUST fail closed when SERVER_SECRET is absent.
+  if (!localDev) {
+    throw new ConfigError('SERVER_SECRET must be configured in production and staging environments', 'missing-server-secret');
+  }
+
+  if (devSecretCache.has(db)) return devSecretCache.get(db);
   const row = await db.prepare('SELECT value FROM app_config WHERE key = ?').bind('server_secret').first();
   if (row?.value) {
-    cachedSecret = row.value;
-    return cachedSecret;
+    devSecretCache.set(db, row.value);
+    return row.value;
   }
-  // Auto-bootstrap a random secret in D1 only when SERVER_SECRET secret is not set (e.g. local dev).
+  // Auto-bootstrap a random secret in D1 strictly for local development (http://localhost).
   const secret = randomHex(32);
   await db.prepare('INSERT OR IGNORE INTO app_config (key, value, updated_at) VALUES (?, ?, ?)')
     .bind('server_secret', secret, Date.now()).run();
   const reread = await db.prepare('SELECT value FROM app_config WHERE key = ?').bind('server_secret').first();
-  cachedSecret = reread?.value || secret;
-  return cachedSecret;
+  const resolved = reread?.value || secret;
+  devSecretCache.set(db, resolved);
+  return resolved;
 }
 
 export async function getVapidKeys(env, db) {

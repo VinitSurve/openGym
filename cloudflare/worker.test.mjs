@@ -482,4 +482,42 @@ describe('Cloudflare Worker integration & security', () => {
     const remaining = await env.DB.prepare('SELECT COUNT(*) AS c FROM rest_timers').first('c');
     assert.equal(Number(remaining), 0);
   });
+
+  it('fails closed in production/staging when SERVER_SECRET is missing or invalid, while allowing local dev fallback', async () => {
+    // 1. Missing SERVER_SECRET on HTTPS/workers.dev fails closed with 503 & writes nothing to D1
+    const missingEnv = makeEnv({ SERVER_SECRET: undefined, ENVIRONMENT: 'production' });
+    const resMissing = await call(missingEnv, 'GET', '/api/health');
+    assert.equal(resMissing.status, 503);
+    const bodyMissing = await resMissing.json();
+    assert.equal(bodyMissing.ok, false);
+    assert.equal(bodyMissing.code, 'missing-server-secret');
+    const rowMissing = await missingEnv.DB.prepare('SELECT value FROM app_config WHERE key = ?').bind('server_secret').first();
+    assert.equal(rowMissing, null);
+
+    // 2. Too-short or trivial SERVER_SECRET (< 32 chars) in production/staging fails closed without leaking value
+    const shortSecret = 'too-short-secret-123';
+    const shortEnv = makeEnv({ SERVER_SECRET: shortSecret, ENVIRONMENT: 'staging' });
+    const resShort = await call(shortEnv, 'GET', '/api/config');
+    assert.equal(resShort.status, 503);
+    const txtShort = await resShort.text();
+    assert.equal(txtShort.includes(shortSecret), false);
+    assert.equal(JSON.parse(txtShort).code, 'invalid-server-secret');
+
+    const repeatedEnv = makeEnv({ SERVER_SECRET: 'a'.repeat(48), ENVIRONMENT: 'production' });
+    const resRep = await call(repeatedEnv, 'GET', '/api/health');
+    assert.equal(resRep.status, 503);
+    assert.equal((await resRep.json()).code, 'invalid-server-secret');
+
+    // 3. Local dev (http://localhost:8787) safely auto-bootstraps a dev secret in D1
+    const localEnv = makeEnv({
+      SERVER_SECRET: undefined,
+      ORIGIN: 'http://localhost:8787',
+      RP_ID: 'localhost',
+    });
+    const localReq = new Request('http://localhost:8787/api/health', { method: 'GET' });
+    const localRes = await worker.fetch(localReq, localEnv, { waitUntil() {} });
+    assert.equal(localRes.status, 200);
+    const devRow = await localEnv.DB.prepare('SELECT value FROM app_config WHERE key = ?').bind('server_secret').first();
+    assert.ok(devRow?.value && devRow.value.length === 64);
+  });
 });
