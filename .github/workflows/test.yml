@@ -620,7 +620,7 @@ jobs:
       - name: Worker integration, media & security tests
         run: |
           node --test \
-            --test-reporter=spec \
+            --test-reporter=spec --test-reporter-destination=stdout \
             --test-reporter=./scripts/ci/node-test-reporter.mjs --test-reporter-destination=cloudflare/test-results.jsonl \
             --test-reporter=junit --test-reporter-destination=cloudflare/junit.xml \
             cloudflare/worker.test.mjs
