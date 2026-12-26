@@ -8,9 +8,16 @@ import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import worker from './worker.js';
+import { createAppStorage, objectPathForKey, StorageError } from './src/storage.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const MIGRATION_SQL = fs.readFileSync(path.join(ROOT, 'cloudflare/migrations/0001_initial.sql'), 'utf8');
+const MIGRATIONS_DIR = path.join(ROOT, 'cloudflare/migrations');
+const MIGRATION_SQL = fs
+  .readdirSync(MIGRATIONS_DIR)
+  .filter(f => f.endsWith('.sql'))
+  .sort()
+  .map(f => fs.readFileSync(path.join(MIGRATIONS_DIR, f), 'utf8'))
+  .join('\n');
 const ORIGIN = 'https://opengym.test.workers.dev';
 
 /* -------------------- Minimal faithful Cloudflare D1 + KV shims -------------------- */
@@ -219,7 +226,7 @@ describe('Cloudflare Worker integration & security', () => {
     const cfg = await cfgRes.json();
     assert.equal(cfg.signed_in, false);
     assert.equal(cfg.password_login, true);
-    assert.equal(cfg.media.videoMB, 24); // Strictly capped below Workers KV 25 MiB limit
+    assert.equal(cfg.media.videoMB, 50); // Capped at Supabase Storage 50 MiB object limit
 
     const htmlRes = await call(env, 'GET', '/');
     assert.equal(htmlRes.status, 200);
@@ -552,5 +559,65 @@ describe('Cloudflare Worker integration & security', () => {
     assert.equal(localRes.status, 200);
     const devRow = await localEnv.DB.prepare('SELECT value FROM app_config WHERE key = ?').bind('server_secret').first();
     assert.ok(devRow?.value && devRow.value.length === 64);
+  });
+
+  it('routes application media through Supabase Storage and blocks personal progress photos from Supabase', async () => {
+    const bucketCalls = [];
+    const bucketObjects = new Map();
+    const mockFetch = async (url, init = {}) => {
+      bucketCalls.push({ method: init.method || 'GET', url, headers: init.headers || {} });
+      assert.equal(init.headers?.apikey, 'sb-secret-role-key');
+      assert.equal(init.headers?.Authorization, 'Bearer sb-secret-role-key');
+      const objKey = url.split('/storage/v1/object/opengym-media/')[1];
+      if ((init.method || 'GET') === 'POST') {
+        assert.equal(init.headers?.['x-upsert'], 'true');
+        bucketObjects.set(objKey, {
+          bytes: new Uint8Array(init.body),
+          mime: init.headers['Content-Type'] || 'application/octet-stream',
+        });
+        return new Response(JSON.stringify({ Key: `opengym-media/${objKey}` }), { status: 200 });
+      }
+      if (init.method === 'HEAD') {
+        const rec = bucketObjects.get(objKey);
+        return rec
+          ? new Response(null, { status: 200, headers: { 'content-type': rec.mime, 'content-length': String(rec.bytes.byteLength) } })
+          : new Response(null, { status: 404 });
+      }
+      if (init.method === 'DELETE') {
+        bucketObjects.delete(objKey);
+        return new Response(JSON.stringify({ message: 'deleted' }), { status: 200 });
+      }
+      const rec = bucketObjects.get(objKey);
+      if (!rec) return new Response(JSON.stringify({ statusCode: '404', error: 'not_found' }), { status: 400 });
+      return new Response(rec.bytes, { status: 200, headers: { 'content-type': rec.mime } });
+    };
+
+    const sbStorage = createAppStorage(
+      {
+        SUPABASE_URL: 'https://kcemzxgpoheboysipdiy.supabase.co',
+        SUPABASE_BUCKET: 'opengym-media',
+        SUPABASE_SERVICE_ROLE_KEY: 'sb-secret-role-key',
+      },
+      { fetchImpl: mockFetch },
+    );
+    assert.equal(sbStorage.provider, 'supabase');
+    await sbStorage.put(`media:u1:${PNG_SHA}`, MIN_PNG, { metadata: { mime: 'image/png' } });
+    assert.ok(bucketObjects.has(`media/u1/${PNG_SHA}`));
+    const headRes = await sbStorage.getWithMetadata(`media:u1:${PNG_SHA}`, 'stream');
+    assert.ok(headRes.value);
+    const got = new Uint8Array(await sbStorage.get(`media:u1:${PNG_SHA}`, 'arrayBuffer'));
+    assert.equal(got.byteLength, MIN_PNG.byteLength);
+    await sbStorage.delete(`media:u1:${PNG_SHA}`);
+    assert.equal(await sbStorage.get(`media:u1:${PNG_SHA}`, 'arrayBuffer'), null);
+    assert.ok(bucketCalls.length >= 4);
+
+    // Progress photo paths must NEVER touch Supabase Storage
+    for (const bad of ['progress:u1:photo1', 'progress-photos/u1/2026/12/a.jpg', 'drive:file123', '../etc/passwd']) {
+      assert.throws(() => objectPathForKey(bad), err => err instanceof StorageError && (err.status === 403 || err.status === 400));
+    }
+
+    // Production without Supabase credentials or dev fallback must fail closed
+    const unconf = createAppStorage({ ENVIRONMENT: 'production' }, { requestUrl: ORIGIN });
+    await assert.rejects(() => unconf.get(`media:u1:${PNG_SHA}`), err => err instanceof StorageError && err.status === 503);
   });
 });

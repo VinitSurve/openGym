@@ -1,4 +1,4 @@
-// Community Library routes (/api/shared* and /api/admin/shared*) on D1 + Workers KV.
+// Community Library routes (/api/shared* and /api/admin/shared*) on D1 + Supabase Storage.
 import { publicLibraryConfig, PERSONAL_TYPES, TEXT } from '../../api/library/config.js';
 import { cleanText, cleanLang, cleanPayload, refsOf, refObjects, searchTextOf, LibraryError } from '../../api/library/clean.js';
 import { autoHide, REPORT_REASONS } from '../../api/library/moderation.js';
@@ -213,8 +213,9 @@ export function libraryRoutes({ db, kv, secret, cfg }) {
       if (!buf) continue;
       const sharedKey = `shared:${f.hash}`;
       await kv.put(sharedKey, buf, { metadata: { mime: f.mime, ext: f.ext, size: f.size } });
-      await db.prepare('INSERT OR IGNORE INTO shared_media (hash, ext, mime, size, kv_key, created_at) VALUES (?, ?, ?, ?, ?, ?)')
-        .bind(f.hash, f.ext, f.mime, f.size, sharedKey, Date.now()).run();
+      const provider = kv.provider || 'supabase';
+      await db.prepare('INSERT OR IGNORE INTO shared_media (hash, ext, mime, size, kv_key, provider, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+        .bind(f.hash, f.ext, f.mime, f.size, sharedKey, provider, Date.now()).run();
     }
   }
 
@@ -390,8 +391,8 @@ export function libraryRoutes({ db, kv, secret, cfg }) {
           if (buf) {
             const dstKey = `media:${user.id}:${h}`;
             await kv.put(dstKey, buf, { metadata: { mime: sm.mime, ext: sm.ext, size: sm.size } });
-            await db.prepare('INSERT OR IGNORE INTO media_objects (user_id, hash, ext, mime, size, kv_key, unreferenced_since, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-              .bind(user.id, h, sm.ext, sm.mime, sm.size, dstKey, Date.now(), Date.now()).run();
+            await db.prepare('INSERT OR IGNORE INTO media_objects (user_id, hash, ext, mime, size, kv_key, provider, unreferenced_since, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+              .bind(user.id, h, sm.ext, sm.mime, sm.size, dstKey, kv.provider || 'supabase', Date.now(), Date.now()).run();
           }
         }
         copied.push(h);

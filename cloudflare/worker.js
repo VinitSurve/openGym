@@ -13,6 +13,7 @@ import { oidcRoutes } from './src/oidc.js';
 import { dataRoutes } from './src/data.js';
 import { tokenRoutes, wellKnownPath } from './src/tokens.js';
 import { mediaRoutes, mediaConfig, MediaError, noteMediaState, sweepAllMedia } from './src/media.js';
+import { createAppStorage, StorageError } from './src/storage.js';
 import { pushRoutes, processDuePushTimersAndReminders } from './src/push.js';
 import { adminRoutes } from './src/admin.js';
 import { watchRoutes } from './src/watch.js';
@@ -41,7 +42,7 @@ async function handleApi(request, env, ctx) {
   }
 
   const db = env.DB;
-  const kv = env.MEDIA_KV;
+  const kv = createAppStorage(env, { requestUrl: request.url });
   const cfg = buildConfig(env, request.url);
   let secret;
   try {
@@ -174,7 +175,9 @@ async function handleApi(request, env, ctx) {
     return await handler(request, params);
   } catch (e) {
     if (e instanceof HttpError) return json(e.status, { error: e.message, ...(e.code ? { code: e.code } : {}) });
-    if (e instanceof MediaError) return json(e.status, { error: e.message, code: e.code, ...e.extra }, e.headers || {});
+    if (e instanceof MediaError || e instanceof StorageError) {
+      return json(e.status, { error: e.message, code: e.code, ...(e.extra || {}) }, e.headers || {});
+    }
     console.error(key, e?.stack || e);
     return json(500, { error: 'server error' });
   }
@@ -249,7 +252,8 @@ export default {
       await processDuePushTimersAndReminders(db, env, cfg).catch(e => console.error('cron push:', e));
       await processIntegrationOutbox(db, env, cfg, secret).catch(e => console.error('cron outbox:', e));
       if (new Date(event.scheduledTime || Date.now()).getUTCMinutes() === 0) {
-        await sweepAllMedia(db, env.MEDIA_KV, cfg).catch(e => console.error('cron media sweep:', e));
+        const storage = createAppStorage(env, { requestUrl: cfg.origin });
+        await sweepAllMedia(db, storage, cfg).catch(e => console.error('cron media sweep:', e));
         await pruneAudit(db, cfg).catch(e => console.error('cron audit prune:', e));
         await sweepRateLimits(db).catch(e => console.error('cron rate prune:', e));
         await cleanupExpiredRows(db).catch(e => console.error('cron cleanup:', e));

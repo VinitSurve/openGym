@@ -1,4 +1,4 @@
-// Workers KV media object store + D1 metadata, magic-byte sniffing, MP4 validation, and GC.
+// Application media object store (Supabase Storage) + D1 metadata, magic-byte sniffing, MP4 validation, and GC.
 import { HASH_RE, MEDIA_TYPES, MediaError, mediaConfig, referencedHashes } from '../../api/media.js';
 import { sha256Hex } from './crypto.js';
 import { json, readBody, readBoundedBytes } from './http.js';
@@ -257,7 +257,7 @@ export function mediaRoutes({ db, kv, secret, cfg }) {
       const ct = String(request.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
       const declared = MEDIA_TYPES[ct];
       if (!declared) throw new MediaError(415, 'media-type');
-      const cap = Math.min(capOf(declared.kind), 24 * MB);
+      const cap = Math.min(capOf(declared.kind), 50 * MB);
       const cl = Number(request.headers.get('content-length'));
       if (Number.isFinite(cl) && cl > cap) {
         throw new MediaError(413, 'media-too-large', { maxMB: capMB(declared.kind) });
@@ -310,16 +310,17 @@ export function mediaRoutes({ db, kv, secret, cfg }) {
         metadata: { mime: sn.mime, ext: sn.ext, size: bytes.byteLength },
       });
 
+      const provider = kv.provider || 'supabase';
       try {
         const S = await readState(db, user.id);
         const now = Date.now();
         const referenced = S ? referencedHashes(S).has(hash) : false;
         await db.prepare(
-          'INSERT INTO media_objects (user_id, hash, ext, mime, size, kv_key, unreferenced_since, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ' +
-          'ON CONFLICT(user_id, hash) DO UPDATE SET ext = excluded.ext, mime = excluded.mime, size = excluded.size, kv_key = excluded.kv_key, unreferenced_since = excluded.unreferenced_since'
-        ).bind(user.id, hash, sn.ext, sn.mime, bytes.byteLength, kvKey, referenced ? null : now, now).run();
+          'INSERT INTO media_objects (user_id, hash, ext, mime, size, kv_key, provider, unreferenced_since, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ' +
+          'ON CONFLICT(user_id, hash) DO UPDATE SET ext = excluded.ext, mime = excluded.mime, size = excluded.size, kv_key = excluded.kv_key, provider = excluded.provider, unreferenced_since = excluded.unreferenced_since'
+        ).bind(user.id, hash, sn.ext, sn.mime, bytes.byteLength, kvKey, provider, referenced ? null : now, now).run();
       } catch (err) {
-        // Orphan prevention: delete KV object if D1 metadata insert fails.
+        // Orphan prevention: delete stored object if D1 metadata insert fails.
         await kv.delete(kvKey).catch(() => {});
         throw err;
       }

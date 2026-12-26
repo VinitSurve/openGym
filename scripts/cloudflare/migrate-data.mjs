@@ -1,14 +1,14 @@
 #!/usr/bin/env node
-/* Backup, transform, import, and verify self-hosted openGym DATA_DIR -> Cloudflare D1 + Workers KV.
+/* Backup, transform, import, and verify self-hosted openGym DATA_DIR -> Cloudflare D1 + Supabase Storage.
  *
  * Non-destructive: source DATA_DIR is only ever read. Creates a full backup copy first, checks
- * duplicates and referential integrity, chunks user states > 700 KB, enforces Workers KV <= 24 MiB
- * media limits, rolls back any KV object whose D1 insert fails, and verifies imported row counts
- * + PRAGMA foreign_key_check + KV metadata.
+ * duplicates and referential integrity, chunks user states > 60 KB, enforces Supabase <= 50 MiB
+ * media limits, excludes legacy personal dayPhotos from Supabase uploads, rolls back any Supabase object
+ * whose D1 insert fails, and verifies imported row counts + PRAGMA foreign_key_check + storage objects.
  *
  * Usage:
  *   node scripts/cloudflare/migrate-data.mjs --source /path/to/data --local
- *   node scripts/cloudflare/migrate-data.mjs --source /path/to/data --remote --backup-dir ./backups/run1
+ *   SUPABASE_SERVICE_ROLE_KEY=... node scripts/cloudflare/migrate-data.mjs --source /path/to/data --remote --backup-dir ./backups/run1
  *   node scripts/cloudflare/migrate-data.mjs --source /path/to/data --dry-run
  */
 import fs from 'node:fs';
@@ -23,12 +23,13 @@ import { referencedHashes } from '../../api/media.js';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const WRANGLER_CFG = path.join(ROOT, 'cloudflare/wrangler.jsonc');
 const CF_DIR = path.join(ROOT, 'cloudflare');
-const KV_BINDING = 'MEDIA_KV';
 // D1 rejects individual SQL literal statements larger than 100 KB (`SQLITE_TOOBIG`), so
 // SQL-file imports chunk states above 60 KB cleanly while runtime reads join any chunk size.
 const CHUNK_SIZE = 60 * 1024;
-const KV_MAX_BYTES = 24 * 1024 * 1024;
+const MEDIA_MAX_BYTES = 50 * 1024 * 1024;
 const HASH_RE = /^[a-f0-9]{64}$/;
+const DEFAULT_SUPABASE_URL = 'https://kcemzxgpoheboysipdiy.supabase.co';
+const DEFAULT_SUPABASE_BUCKET = 'opengym-media';
 
 const EXT_MIME = {
   jpg: 'image/jpeg',
@@ -95,45 +96,53 @@ function d1Exec(dbName, envName, argsList) {
   });
 }
 
-function kvPutFile(key, filePath, meta, isRemote, envName) {
-  const target = isRemote ? ['--remote'] : ['--local'];
-  const envArgs = envName ? ['--env', envName] : ['--env='];
-  execFileSync(
-    'npx',
-    [
-      'wrangler', 'kv', 'key', 'put', key,
-      '--path', filePath,
-      '--binding', KV_BINDING,
-      '--metadata', JSON.stringify(meta),
-      ...envArgs, ...target, '-c', WRANGLER_CFG,
-    ],
-    { cwd: CF_DIR, stdio: 'pipe' },
-  );
+function supabaseConfig(opts) {
+  const url = String(opts.supabaseUrl || process.env.SUPABASE_URL || DEFAULT_SUPABASE_URL).trim().replace(/\/+$/, '');
+  const bucket = String(opts.supabaseBucket || process.env.SUPABASE_BUCKET || DEFAULT_SUPABASE_BUCKET).trim();
+  const key = String(process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+  return { url, bucket, key };
 }
 
-function kvDeleteKey(key, isRemote, envName) {
-  const target = isRemote ? ['--remote'] : ['--local'];
-  const envArgs = envName ? ['--env', envName] : ['--env='];
-  execFileSync(
-    'npx',
-    ['wrangler', 'kv', 'key', 'delete', key, '--binding', KV_BINDING, ...envArgs, ...target, '-c', WRANGLER_CFG],
-    { cwd: CF_DIR, stdio: 'pipe' },
-  );
-}
-
-function kvKeyExists(key, isRemote, envName) {
-  const target = isRemote ? ['--remote'] : ['--local'];
-  const envArgs = envName ? ['--env', envName] : ['--env='];
-  try {
-    const out = execFileSync(
-      'npx',
-      ['wrangler', 'kv', 'key', 'get', key, '--binding', KV_BINDING, '--text', ...envArgs, ...target, '-c', WRANGLER_CFG],
-      { cwd: CF_DIR, stdio: ['ignore', 'pipe', 'pipe'] },
-    );
-    return out != null;
-  } catch {
-    return false;
+function keyToObjectPath(kvKey) {
+  const parts = String(kvKey || '').split(':').filter(Boolean);
+  if (!parts.length || parts.some(p => p === 'progress' || p === 'progress-photos' || p === '..')) {
+    throw new Error(`Refusing non-app object path: ${kvKey}`);
   }
+  return parts.map(encodeURIComponent).join('/');
+}
+
+async function supabasePutFile(sb, key, filePath, meta) {
+  const bytes = fs.readFileSync(filePath);
+  const objPath = keyToObjectPath(key);
+  const res = await fetch(`${sb.url}/storage/v1/object/${encodeURIComponent(sb.bucket)}/${objPath}`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${sb.key}`,
+      apikey: sb.key,
+      'Content-Type': meta.mime || 'application/octet-stream',
+      'x-upsert': 'true',
+    },
+    body: bytes,
+  });
+  if (!res.ok) throw new Error(`Supabase upload failed (${res.status}) for ${key}`);
+}
+
+async function supabaseDeleteKey(sb, key) {
+  const objPath = keyToObjectPath(key);
+  const res = await fetch(`${sb.url}/storage/v1/object/${encodeURIComponent(sb.bucket)}/${objPath}`, {
+    method: 'DELETE',
+    headers: { Authorization: `Bearer ${sb.key}`, apikey: sb.key },
+  });
+  if (!res.ok && res.status !== 404) throw new Error(`Supabase delete failed (${res.status}) for ${key}`);
+}
+
+async function supabaseObjectExists(sb, key) {
+  const objPath = keyToObjectPath(key);
+  const res = await fetch(`${sb.url}/storage/v1/object/${encodeURIComponent(sb.bucket)}/${objPath}`, {
+    method: 'HEAD',
+    headers: { Authorization: `Bearer ${sb.key}`, apikey: sb.key },
+  });
+  return res.ok;
 }
 
 export function buildMigrationPlan(sourceDir, { includeAudit = true, includeSecret = false } = {}) {
@@ -305,8 +314,9 @@ export function buildMigrationPlan(sourceDir, { includeAudit = true, includeSecr
   }
 
   // 3. Per-user state files (`state-<uid>.json`)
-  const domainSummary = { workouts: 0, routines: 0, referencedMedia: 0, missingSourceMedia: 0 };
+  const domainSummary = { workouts: 0, routines: 0, referencedMedia: 0, missingSourceMedia: 0, legacyProgressPhotosExcluded: 0 };
   const stateRefsByUser = new Map();
+  const dayPhotoHashesByUser = new Map();
   for (const file of fs.readdirSync(sourceDir)) {
     const m = /^state-(.+)\.json$/.exec(file);
     if (!m) continue;
@@ -316,9 +326,25 @@ export function buildMigrationPlan(sourceDir, { includeAudit = true, includeSecr
     const st = JSON.parse(raw);
     domainSummary.workouts += Array.isArray(st.workouts) ? st.workouts.length : 0;
     domainSummary.routines += Array.isArray(st.routines) ? st.routines.length : 0;
+    const dpSet = new Set();
+    if (st?.dayPhotos && typeof st.dayPhotos === 'object') {
+      for (const entry of Object.values(st.dayPhotos)) {
+        const list = Array.isArray(entry) ? entry : (Array.isArray(entry?.v) ? entry.v : []);
+        for (const p of list) {
+          const h = typeof p?.m === 'string' ? p.m.toLowerCase() : typeof p?.hash === 'string' ? p.hash.toLowerCase() : '';
+          if (HASH_RE.test(h)) dpSet.add(h);
+        }
+      }
+    }
+    dayPhotoHashesByUser.set(uid, dpSet);
     const refs = referencedHashes(st);
-    domainSummary.referencedMedia += refs.size;
-    stateRefsByUser.set(uid, refs);
+    const appRefs = new Set([...refs].filter(h => !dpSet.has(h)));
+    domainSummary.referencedMedia += appRefs.size;
+    domainSummary.legacyProgressPhotosExcluded += dpSet.size;
+    if (dpSet.size > 0) {
+      warnings.push(`User ${uid} has ${dpSet.size} legacy dayPhoto hash(es); excluded from Supabase upload (personal progress photos belong in Google Drive).`);
+    }
+    stateRefsByUser.set(uid, appRefs);
     const serialized = JSON.stringify(st);
     const bytes = Buffer.byteLength(serialized, 'utf8');
     const chunked = serialized.length > CHUNK_SIZE ? 1 : 0;
@@ -369,13 +395,17 @@ export function buildMigrationPlan(sourceDir, { includeAudit = true, includeSecr
         if (!mime || !HASH_RE.test(hash)) { warnings.push(`Skipped unrecognized media ${uid}/${fname}`); continue; }
         const fullPath = path.join(userDir, fname);
         const stat = fs.statSync(fullPath);
-        if (stat.size > KV_MAX_BYTES) {
-          warnings.push(`Skipped oversized media ${uid}/${fname} (${(stat.size / (1024 * 1024)).toFixed(1)} MiB > 24 MiB KV cap).`);
+        if (stat.size > MEDIA_MAX_BYTES) {
+          warnings.push(`Skipped oversized media ${uid}/${fname} (${(stat.size / (1024 * 1024)).toFixed(1)} MiB > 50 MiB Supabase cap).`);
+          continue;
+        }
+        if (dayPhotoHashesByUser.get(uid)?.has(hash)) {
+          warnings.push(`Excluded personal dayPhoto ${uid}/${fname} from Supabase Storage migration (use Google Drive export).`);
           continue;
         }
         const kvKey = `media:${uid}:${hash}`;
-        const sql = `INSERT OR REPLACE INTO media_objects (user_id, hash, ext, mime, size, kv_key, unreferenced_since, created_at) VALUES (${[
-          sqlStr(uid), sqlStr(hash), sqlStr(ext), sqlStr(mime), stat.size, sqlStr(kvKey), 'NULL', Math.trunc(stat.mtimeMs || Date.now()),
+        const sql = `INSERT OR REPLACE INTO media_objects (user_id, hash, ext, mime, size, kv_key, provider, unreferenced_since, created_at) VALUES (${[
+          sqlStr(uid), sqlStr(hash), sqlStr(ext), sqlStr(mime), stat.size, sqlStr(kvKey), sqlStr('supabase'), 'NULL', Math.trunc(stat.mtimeMs || Date.now()),
         ].join(',')});`;
         mediaQueue.push({ kind: 'user', uid, hash, ext, mime, size: stat.size, kvKey, filePath: fullPath, sql });
         expected.media_objects++;
@@ -547,13 +577,13 @@ export function buildMigrationPlan(sourceDir, { includeAudit = true, includeSecr
       if (!mime) continue;
       const fullPath = path.join(sharedMediaDir, fname);
       const stat = fs.statSync(fullPath);
-      if (stat.size > KV_MAX_BYTES) {
-        warnings.push(`Skipped oversized shared media ${fname} (> 24 MiB KV cap).`);
+      if (stat.size > MEDIA_MAX_BYTES) {
+        warnings.push(`Skipped oversized shared media ${fname} (> 50 MiB Supabase cap).`);
         continue;
       }
       const kvKey = `shared:${hash}`;
-      const sql = `INSERT OR REPLACE INTO shared_media (hash, ext, mime, size, kv_key, created_at) VALUES (${[
-        sqlStr(hash), sqlStr(ext), sqlStr(mime), stat.size, sqlStr(kvKey), Math.trunc(stat.mtimeMs || Date.now()),
+      const sql = `INSERT OR REPLACE INTO shared_media (hash, ext, mime, size, kv_key, provider, created_at) VALUES (${[
+        sqlStr(hash), sqlStr(ext), sqlStr(mime), stat.size, sqlStr(kvKey), sqlStr('supabase'), Math.trunc(stat.mtimeMs || Date.now()),
       ].join(',')});`;
       mediaQueue.push({ kind: 'shared', hash, ext, mime, size: stat.size, kvKey, filePath: fullPath, sql });
       expected.shared_media++;
@@ -705,21 +735,31 @@ async function main() {
     d1Exec(opts.dbName, opts.envName, [target, '--file', sqlFiles[i], '--yes']);
   }
 
-  console.log(`[3b/4] Uploading ${plan.mediaQueue.length} media object(s) to KV (${target}) with orphan rollback...`);
+  const sb = supabaseConfig(opts);
+  const canUploadSupabase = !!(sb.url && sb.key);
+  if (opts.remote && plan.mediaQueue.length > 0 && !canUploadSupabase) {
+    throw new Error('SUPABASE_SERVICE_ROLE_KEY is required when migrating media remotely (--remote).');
+  }
+
+  console.log(`[3b/4] Uploading ${plan.mediaQueue.length} app media object(s) (${canUploadSupabase ? `Supabase ${sb.bucket}` : 'local metadata-only, no SUPABASE_SERVICE_ROLE_KEY'}) with orphan rollback...`);
   for (const m of plan.mediaQueue) {
-    kvPutFile(m.kvKey, m.filePath, { mime: m.mime, ext: m.ext, size: m.size }, opts.remote, opts.envName);
+    if (canUploadSupabase) {
+      await supabasePutFile(sb, m.kvKey, m.filePath, { mime: m.mime, ext: m.ext, size: m.size });
+    }
     try {
       const mSqlFile = path.join(workDir, `media_${m.hash.slice(0, 12)}.sql`);
       fs.writeFileSync(mSqlFile, m.sql + '\n', 'utf8');
       d1Exec(opts.dbName, opts.envName, [target, '--file', mSqlFile, '--yes']);
     } catch (err) {
-      console.error(`D1 metadata write failed for ${m.kvKey}; rolling back KV object...`);
-      try { kvDeleteKey(m.kvKey, opts.remote, opts.envName); } catch { /* best-effort rollback */ }
+      if (canUploadSupabase) {
+        console.error(`D1 metadata write failed for ${m.kvKey}; rolling back Supabase object...`);
+        try { await supabaseDeleteKey(sb, m.kvKey); } catch { /* best-effort rollback */ }
+      }
       throw err;
     }
   }
 
-  console.log('[4/4] Verifying destination D1 counts, foreign keys, and KV objects...');
+  console.log('[4/4] Verifying destination D1 counts, foreign keys, and storage objects...');
   const fkRows = queryD1Json(opts.dbName, opts.envName, 'PRAGMA foreign_key_check;', opts.remote);
   if (fkRows.length > 0) {
     console.error('Foreign key violations detected:', fkRows);
@@ -738,32 +778,33 @@ async function main() {
     console.log(`  ${table}: actual=${actual}, expected>=${exp} ${ok ? 'OK' : 'MISMATCH'}`);
   }
 
-  const kvCheckList = plan.mediaQueue.slice(0, opts.verifyKvSample);
-  let kvMissing = 0;
-  for (const m of kvCheckList) {
-    if (!kvKeyExists(m.kvKey, opts.remote, opts.envName)) {
-      kvMissing++;
-      console.error(`  KV missing: ${m.kvKey}`);
+  const mediaCheckList = canUploadSupabase ? plan.mediaQueue.slice(0, opts.verifyKvSample) : [];
+  let mediaMissing = 0;
+  for (const m of mediaCheckList) {
+    if (!(await supabaseObjectExists(sb, m.kvKey))) {
+      mediaMissing++;
+      console.error(`  Supabase object missing: ${m.kvKey}`);
     }
   }
-  console.log(`Verified ${kvCheckList.length}/${plan.mediaQueue.length} KV objects (missing: ${kvMissing}).`);
+  console.log(`Verified ${mediaCheckList.length}/${plan.mediaQueue.length} Supabase objects (missing: ${mediaMissing}${canUploadSupabase ? '' : ', skipped remote check in local CI without SUPABASE_SERVICE_ROLE_KEY'}).`);
 
   const reconciliation = {
     completedAt: new Date().toISOString(),
-    target: { dbName: opts.dbName, env: opts.envName || 'production', remote: opts.remote },
+    target: { dbName: opts.dbName, env: opts.envName || 'production', remote: opts.remote, storage: canUploadSupabase ? 'supabase' : 'local-metadata-only' },
     domainSummary: plan.domainSummary,
     expectedCounts: plan.expected,
     actualCounts: counts,
     foreignKeyViolations: fkRows.length,
-    kvChecked: kvCheckList.length,
-    kvMissing,
+    mediaChecked: mediaCheckList.length,
+    mediaMissing,
+    kvMissing: mediaMissing,
     warningsCount: plan.warnings.length,
   };
   fs.writeFileSync(path.join(backupDir, 'reconciliation-report.json'), JSON.stringify(reconciliation, null, 2) + '\n', 'utf8');
 
   fs.rmSync(workDir, { recursive: true, force: true });
-  if (mismatches > 0 || kvMissing > 0) {
-    console.error(`Migration verification failed: mismatches=${mismatches}, kvMissing=${kvMissing}`);
+  if (mismatches > 0 || mediaMissing > 0) {
+    console.error(`Migration verification failed: mismatches=${mismatches}, mediaMissing=${mediaMissing}`);
     process.exit(1);
   }
   console.log(`Migration complete and verified. Backup + reconciliation report retained at: ${backupDir}`);

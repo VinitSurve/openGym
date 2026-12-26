@@ -14,14 +14,14 @@ function num(env, key, def, min) {
 }
 
 export function mediaLimitsFromEnv(env) {
-  // Workers KV max value size is 25 MiB, so cap single video uploads at 24 MiB.
-  const rawVideo = num(env, 'MEDIA_VIDEO_MAX_MB', 24, 0.001);
+  // Supabase Storage `opengym-media` bucket enforces a 50 MiB max object limit on free tier.
+  const rawVideo = num(env, 'MEDIA_VIDEO_MAX_MB', 50, 0.001);
   return {
     enabled: no(env.MEDIA_UPLOADS, true),
     quotaMB: num(env, 'MEDIA_QUOTA_MB', 200, 0),
     imageMB: num(env, 'MEDIA_IMAGE_MAX_MB', 2, 0.001),
     gifMB: num(env, 'MEDIA_GIF_MAX_MB', 8, 0.001),
-    videoMB: Math.min(rawVideo, 24),
+    videoMB: Math.min(rawVideo, 50),
     videoSec: num(env, 'MEDIA_VIDEO_MAX_SEC', 60, 1),
     audioMB: num(env, 'MEDIA_AUDIO_MAX_MB', 2, 0.001),
     gcGraceDays: num(env, 'MEDIA_GC_GRACE_DAYS', 14, 0),
