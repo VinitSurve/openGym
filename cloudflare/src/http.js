@@ -44,7 +44,7 @@ export function handleOptions(request) {
     && APP_ORIGINS.has(origin);
   const headers = {
     'Access-Control-Allow-Methods': 'GET,POST,PUT,PATCH,DELETE,OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization, CF-Access-Client-Id, CF-Access-Client-Secret, X-OpenGym-Account, If-Match, Content-Encoding',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization, CF-Access-Client-Id, CF-Access-Client-Secret, X-OpenGym-Account, If-Match, Content-Encoding, X-Capture-Date, X-Capture-Category, X-Idempotency-Key, X-Captured-At, X-Photo-Width, X-Photo-Height, X-Photo-Note',
     'Access-Control-Max-Age': '86400',
     ...(origin ? { 'Access-Control-Allow-Origin': origin, Vary: 'Origin' } : {}),
     ...(pna ? { 'Access-Control-Allow-Private-Network': 'true' } : {}),

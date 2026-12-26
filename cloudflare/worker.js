@@ -14,6 +14,7 @@ import { dataRoutes } from './src/data.js';
 import { tokenRoutes, wellKnownPath } from './src/tokens.js';
 import { mediaRoutes, mediaConfig, MediaError, noteMediaState, sweepAllMedia } from './src/media.js';
 import { createAppStorage, StorageError } from './src/storage.js';
+import { driveRoutes, driveConfig, DriveError } from './src/drive.js';
 import { pushRoutes, processDuePushTimersAndReminders } from './src/push.js';
 import { adminRoutes } from './src/admin.js';
 import { watchRoutes } from './src/watch.js';
@@ -78,6 +79,10 @@ async function handleApi(request, env, ctx) {
   if (lc) { key = request.method + ' /api/calendar/{token}.ics'; params.calToken = lc[1]; }
   const lu = /^\/api\/admin\/users\/([A-Za-z0-9_-]{1,64})\/sharing$/.exec(url.pathname);
   if (lu) { key = request.method + ' /api/admin/users/{uid}/sharing'; params.targetUid = lu[1]; }
+  const ppc = /^\/api\/progress-photos\/(pp_[A-Za-z0-9_-]{8,64})\/content$/.exec(url.pathname);
+  if (ppc) { key = request.method + ' /api/progress-photos/{id}/content'; params.photoId = ppc[1]; }
+  const pp = /^\/api\/progress-photos\/(pp_[A-Za-z0-9_-]{8,64})$/.exec(url.pathname);
+  if (pp) { key = request.method + ' /api/progress-photos/{id}'; params.photoId = pp[1]; }
 
   const routes = {
     'GET /api/health': async () => {
@@ -123,6 +128,13 @@ async function handleApi(request, env, ctx) {
         ...(cfg.oidc.enabled ? { oidc: { label: cfg.oidc.label, ...(cfg.oidc.only ? { only: true } : {}) } } : {}),
         ...(cfg.defaultLang ? { default_lang: cfg.defaultLang } : {}),
         ...(cfg.mediaLimits.enabled ? { media: mediaConfig(cfg.mediaLimits) } : {}),
+        ...(user ? {
+          progress_photos: {
+            enabled: true,
+            provider: 'google-drive',
+            drive_configured: driveConfig(env, cfg).configured,
+          },
+        } : {}),
         ...(user ? { coach: coachPub } : {}),
         ...(cfg.library.on && user ? { shared: publicLibraryConfig(cfg.library, currentConsent('library')) } : {}),
         ...(user && intgPublic ? { integrations: intgPublic } : {}),
@@ -135,6 +147,7 @@ async function handleApi(request, env, ctx) {
     ...dataRoutes({ db, secret, cfg, onAfterWrite }),
     ...tokenRoutes({ db, secret, cfg, onAfterWrite }),
     ...mediaRoutes({ db, kv, secret, cfg }),
+    ...driveRoutes({ db, env, secret, cfg, fetchImpl: env?.__driveFetch || fetch }),
     ...pushRoutes({ db, env, secret, cfg }),
     ...adminRoutes({ db, kv, secret, cfg }),
     ...watchRoutes({ db, secret, cfg }),
@@ -175,7 +188,7 @@ async function handleApi(request, env, ctx) {
     return await handler(request, params);
   } catch (e) {
     if (e instanceof HttpError) return json(e.status, { error: e.message, ...(e.code ? { code: e.code } : {}) });
-    if (e instanceof MediaError || e instanceof StorageError) {
+    if (e instanceof MediaError || e instanceof StorageError || e instanceof DriveError) {
       return json(e.status, { error: e.message, code: e.code, ...(e.extra || {}) }, e.headers || {});
     }
     console.error(key, e?.stack || e);
@@ -195,6 +208,7 @@ async function cleanupExpiredRows(db, now = Date.now()) {
     db.prepare('DELETE FROM oidc_handoffs WHERE expires_at < ?').bind(now),
     db.prepare('DELETE FROM oidc_tickets WHERE expires_at < ?').bind(now),
     db.prepare('DELETE FROM integration_nonces WHERE expires_at < ?').bind(now),
+    db.prepare('DELETE FROM drive_oauth_states WHERE expires_at < ?').bind(now),
     db.prepare('DELETE FROM presence WHERE updated_at < ?').bind(now - 120000),
   ]);
 }

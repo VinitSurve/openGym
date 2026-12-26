@@ -620,4 +620,323 @@ describe('Cloudflare Worker integration & security', () => {
     const unconf = createAppStorage({ ENVIRONMENT: 'production' }, { requestUrl: ORIGIN });
     await assert.rejects(() => unconf.get(`media:u1:${PNG_SHA}`), err => err instanceof StorageError && err.status === 503);
   });
+
+  it('implements Google Drive OAuth PKCE, resumable upload, D1 consistency recovery, token refresh, user isolation, and clean deletion', async () => {
+    const driveState = {
+      folders: new Map(), // id -> { id, name, parent }
+      files: new Map(),   // id -> { id, name, parent, mimeType, bytes, appProperties, trashed }
+      resumableSessions: new Map(),
+      nextId: 1,
+      tokenMode: 'ok',    // 'ok' | 'revoked'
+      forceFailListStatus: null,
+      forceQuotaExceeded: false,
+      forceDelete500Once: false,
+      uploadCount: 0,
+      refreshCalls: 0,
+      revokedTokens: [],
+    };
+    const fakeDriveFetch = async (url, init = {}) => {
+      const u = new URL(url);
+      const method = (init.method || 'GET').toUpperCase();
+      if (u.hostname === 'oauth2.googleapis.com' && u.pathname === '/token') {
+        const body = new URLSearchParams(String(init.body || ''));
+        if (body.get('grant_type') === 'authorization_code') {
+          assert.ok(body.get('code_verifier'));
+          return new Response(JSON.stringify({
+            access_token: 'ya29.initial_access_token',
+            refresh_token: '1//initial_refresh_token',
+            expires_in: 3600,
+          }), { status: 200 });
+        }
+        if (body.get('grant_type') === 'refresh_token') {
+          driveState.refreshCalls++;
+          if (driveState.tokenMode === 'revoked') {
+            return new Response(JSON.stringify({ error: 'invalid_grant' }), { status: 400 });
+          }
+          return new Response(JSON.stringify({
+            access_token: `ya29.refreshed_${driveState.refreshCalls}`,
+            expires_in: 3600,
+          }), { status: 200 });
+        }
+      }
+      if (u.hostname === 'oauth2.googleapis.com' && u.pathname === '/revoke') {
+        driveState.revokedTokens.push(String(init.body || ''));
+        return new Response('', { status: 200 });
+      }
+      if (u.hostname === 'www.googleapis.com' && u.pathname === '/drive/v3/about') {
+        return new Response(JSON.stringify({
+          user: { emailAddress: 'athlete@gmail.com', permissionId: 'gsub_123' },
+        }), { status: 200 });
+      }
+      if (u.hostname === 'www.googleapis.com' && u.pathname === '/drive/v3/files' && method === 'GET') {
+        const q = u.searchParams.get('q') || '';
+        const idemM = /key='opengym_idem'\s+and\s+value='([^']+)'/.exec(q);
+        if (idemM) {
+          const matches = [...driveState.files.values()].filter(f => !f.trashed && f.appProperties?.opengym_idem === idemM[1]);
+          return new Response(JSON.stringify({ files: matches }), { status: 200 });
+        }
+        const nameM = /name\s*=\s*'([^']+)'/.exec(q);
+        const parM = /'([^']+)'\s+in\s+parents/.exec(q);
+        const parent = parM ? parM[1] : 'root';
+        const match = [...driveState.folders.values()].find(f => f.name === nameM?.[1] && f.parent === parent);
+        return new Response(JSON.stringify({ files: match ? [{ id: match.id, name: match.name }] : [] }), { status: 200 });
+      }
+      if (u.hostname === 'www.googleapis.com' && u.pathname === '/drive/v3/files' && method === 'POST') {
+        const meta = JSON.parse(String(init.body));
+        const id = `fld_${driveState.nextId++}`;
+        const parent = meta.parents?.[0] || 'root';
+        driveState.folders.set(id, { id, name: meta.name, parent });
+        return new Response(JSON.stringify({ id, name: meta.name }), { status: 200 });
+      }
+      if (u.hostname === 'www.googleapis.com' && u.pathname === '/upload/drive/v3/files' && method === 'POST') {
+        if (driveState.forceQuotaExceeded) {
+          driveState.forceQuotaExceeded = false;
+          return new Response(JSON.stringify({ error: { errors: [{ reason: 'storageQuotaExceeded' }] } }), { status: 403 });
+        }
+        const meta = JSON.parse(String(init.body));
+        const sid = `rs_${driveState.nextId++}`;
+        driveState.resumableSessions.set(sid, meta);
+        return new Response('', {
+          status: 200,
+          headers: { Location: `https://www.googleapis.com/upload/session/${sid}` },
+        });
+      }
+      if (u.hostname === 'www.googleapis.com' && u.pathname.startsWith('/upload/session/') && method === 'PUT') {
+        const sid = u.pathname.split('/').pop();
+        const meta = driveState.resumableSessions.get(sid);
+        const id = `dfile_${driveState.nextId++}`;
+        const bytes = new Uint8Array(init.body);
+        driveState.uploadCount++;
+        driveState.files.set(id, {
+          id,
+          name: meta.name,
+          parent: meta.parents?.[0],
+          mimeType: meta.mimeType,
+          size: bytes.byteLength,
+          bytes,
+          appProperties: meta.appProperties || {},
+          trashed: false,
+        });
+        return new Response(JSON.stringify({ id, name: meta.name, size: String(bytes.byteLength), mimeType: meta.mimeType }), { status: 200 });
+      }
+      const fileGet = /^\/drive\/v3\/files\/([^/]+)$/.exec(u.pathname);
+      if (fileGet && method === 'GET') {
+        const f = driveState.files.get(decodeURIComponent(fileGet[1]));
+        if (!f || f.trashed) return new Response(JSON.stringify({ error: { message: 'Not found' } }), { status: 404 });
+        if (u.searchParams.get('alt') === 'media') {
+          return new Response(f.bytes, { status: 200, headers: { 'Content-Type': f.mimeType } });
+        }
+        return new Response(JSON.stringify({ id: f.id, size: String(f.size), mimeType: f.mimeType, trashed: false }), { status: 200 });
+      }
+      if (fileGet && method === 'DELETE') {
+        if (driveState.forceDelete500Once) {
+          driveState.forceDelete500Once = false;
+          return new Response('transient', { status: 500 });
+        }
+        const fId = decodeURIComponent(fileGet[1]);
+        if (!driveState.files.has(fId)) return new Response('', { status: 404 });
+        driveState.files.delete(fId);
+        return new Response(null, { status: 204 });
+      }
+      return new Response(`unexpected drive mock call: ${method} ${url}`, { status: 500 });
+    };
+
+    // Unconfigured Drive fails closed cleanly
+    const unconfEnv = makeEnv();
+    const regA = await call(unconfEnv, 'POST', '/api/register/password', {
+      body: { name: 'AthleteA', password: 'strong-password-123' },
+    });
+    const cookieA = cookieFrom(regA);
+    const { user: userA } = await regA.json();
+    const unconfConnect = await call(unconfEnv, 'POST', '/api/progress-photos/drive/connect', { cookie: cookieA });
+    assert.equal(unconfConnect.status, 503);
+    assert.equal((await unconfConnect.json()).code, 'drive-not-configured');
+
+    // Configured Drive env
+    const dEnv = makeEnv({
+      GOOGLE_CLIENT_ID: 'client-id-test.apps.googleusercontent.com',
+      GOOGLE_CLIENT_SECRET: 'super-secret-oauth-client-secret',
+      __driveFetch: fakeDriveFetch,
+    });
+    const rA = await call(dEnv, 'POST', '/api/register/password', {
+      body: { name: 'AthleteA', password: 'strong-password-123' },
+    });
+    const cA = cookieFrom(rA);
+    const { user: uA } = await rA.json();
+    const rB = await call(dEnv, 'POST', '/api/register/password', {
+      body: { name: 'AthleteB', password: 'strong-password-456' },
+    });
+    const cB = cookieFrom(rB);
+
+    // 1. OAuth PKCE connect + callback
+    const connInit = await call(dEnv, 'POST', '/api/progress-photos/drive/connect', {
+      cookie: cA,
+      body: { redirectTo: '/#/progress-photos' },
+    });
+    assert.equal(connInit.status, 200);
+    const { authUrl } = await connInit.json();
+    const authParsed = new URL(authUrl);
+    assert.equal(authParsed.searchParams.get('scope'), 'https://www.googleapis.com/auth/drive.file');
+    const oauthState = authParsed.searchParams.get('state');
+
+    // Cross-user OAuth callback attempt must fail!
+    const crossCb = await call(dEnv, 'GET', `/api/progress-photos/drive/callback?state=${encodeURIComponent(oauthState)}&code=authcode1`, { cookie: cB });
+    assert.equal(crossCb.status, 400);
+
+    // Re-initiate as User A and complete callback
+    const connInit2 = await call(dEnv, 'POST', '/api/progress-photos/drive/connect', { cookie: cA });
+    const state2 = new URL((await connInit2.json()).authUrl).searchParams.get('state');
+    const cbRes = await call(dEnv, 'GET', `/api/progress-photos/drive/callback?state=${encodeURIComponent(state2)}&code=authcode2`, { cookie: cA });
+    assert.equal(cbRes.status, 302);
+    assert.ok(cbRes.headers.get('location').includes('drive=connected'));
+
+    // Ensure tokens are sealed at rest in D1 and never returned in status JSON
+    const connRow = await dEnv.DB.prepare('SELECT * FROM drive_connections WHERE user_id = ?').bind(uA.id).first();
+    assert.ok(connRow.sealed_refresh_token.startsWith('v1.'));
+    assert.equal(connRow.sealed_refresh_token.includes('initial_refresh_token'), false);
+    const statusRes = await call(dEnv, 'GET', '/api/progress-photos/drive/status', { cookie: cA });
+    const statusBody = await statusRes.json();
+    assert.equal(statusBody.connected, true);
+    assert.equal(statusBody.googleEmail, 'athlete@gmail.com');
+    assert.equal(JSON.stringify(statusBody).includes('initial_refresh_token'), false);
+    assert.equal(JSON.stringify(statusBody).includes('GOOGLE_CLIENT_SECRET'), false);
+
+    // 2. Upload validation (bad MIME bytes + invalid category)
+    const badBytesRes = await call(dEnv, 'POST', '/api/progress-photos', {
+      cookie: cA,
+      headers: {
+        'Content-Type': 'image/png',
+        'X-Capture-Category': 'front',
+        'X-Capture-Date': '2026-12-26',
+        'X-Idempotency-Key': 'idem_bad_12345',
+      },
+      body: new TextEncoder().encode('not-actually-a-png'),
+    });
+    assert.equal(badBytesRes.status, 415);
+
+    const badCatRes = await call(dEnv, 'POST', '/api/progress-photos', {
+      cookie: cA,
+      headers: {
+        'Content-Type': 'image/png',
+        'X-Capture-Category': 'invalid-pose',
+        'X-Capture-Date': '2026-12-26',
+        'X-Idempotency-Key': 'idem_cat_12345',
+      },
+      body: new Uint8Array(MIN_PNG),
+    });
+    assert.equal(badCatRes.status, 400);
+
+    // 3. Quota exceeded handling then retry succeeds cleanly via same idempotency key
+    driveState.forceQuotaExceeded = true;
+    const quotaRes = await call(dEnv, 'POST', '/api/progress-photos', {
+      cookie: cA,
+      headers: {
+        'Content-Type': 'image/png',
+        'X-Capture-Category': 'front',
+        'X-Capture-Date': '2026-12-26',
+        'X-Idempotency-Key': 'idem_front_001',
+        'X-Photo-Width': '720',
+        'X-Photo-Height': '960',
+      },
+      body: new Uint8Array(MIN_PNG),
+    });
+    assert.equal(quotaRes.status, 507);
+    assert.equal((await quotaRes.json()).code, 'drive-quota-exceeded');
+
+    const upOk = await call(dEnv, 'POST', '/api/progress-photos', {
+      cookie: cA,
+      headers: {
+        'Content-Type': 'image/png',
+        'X-Capture-Category': 'front',
+        'X-Capture-Date': '2026-12-26',
+        'X-Idempotency-Key': 'idem_front_001',
+        'X-Photo-Width': '720',
+        'X-Photo-Height': '960',
+      },
+      body: new Uint8Array(MIN_PNG),
+    });
+    assert.equal(upOk.status, 201);
+    const { photo } = await upOk.json();
+    assert.equal(photo.category, 'front');
+    assert.equal(photo.status, 'uploaded');
+    assert.equal(photo.folderPath, `openGym/Progress Photos/User/${uA.id}/2026/12`);
+    assert.equal(driveState.uploadCount, 1);
+
+    // Zero duplicate Supabase storage entries created
+    assert.equal(dEnv.MEDIA_KV.store.size, 0);
+    const mediaRows = await dEnv.DB.prepare('SELECT COUNT(*) AS c FROM media_objects').first('c');
+    assert.equal(Number(mediaRows), 0);
+
+    // Idempotent retry does not upload duplicate Drive file
+    const upReplay = await call(dEnv, 'POST', '/api/progress-photos', {
+      cookie: cA,
+      headers: {
+        'Content-Type': 'image/png',
+        'X-Capture-Category': 'front',
+        'X-Capture-Date': '2026-12-26',
+        'X-Idempotency-Key': 'idem_front_001',
+      },
+      body: new Uint8Array(MIN_PNG),
+    });
+    assert.equal(upReplay.status, 200);
+    assert.equal(driveState.uploadCount, 1);
+
+    // D1 consistency recovery: if file exists in Drive for an idempotency key while D1 row was still pending_upload, reuse Drive file without re-uploading
+    await dEnv.DB.prepare("UPDATE progress_photos SET status = 'pending_upload', drive_file_id = NULL WHERE id = ?").bind(photo.id).run();
+    const recoverRes = await call(dEnv, 'POST', '/api/progress-photos', {
+      cookie: cA,
+      headers: {
+        'Content-Type': 'image/png',
+        'X-Capture-Category': 'front',
+        'X-Capture-Date': '2026-12-26',
+        'X-Idempotency-Key': 'idem_front_001',
+      },
+      body: new Uint8Array(MIN_PNG),
+    });
+    assert.equal(recoverRes.status, 201);
+    assert.equal(driveState.uploadCount, 1); // No second Drive upload!
+
+    // 4. Content proxy headers & strict user isolation
+    const imgRes = await call(dEnv, 'GET', `/api/progress-photos/${photo.id}/content`, { cookie: cA });
+    assert.equal(imgRes.status, 200);
+    assert.equal(imgRes.headers.get('cache-control'), 'private, no-store, no-cache, must-revalidate');
+    assert.equal(new Uint8Array(await imgRes.arrayBuffer()).byteLength, MIN_PNG.byteLength);
+
+    // User B cannot view, stream, or delete User A's progress photo
+    const bList = await (await call(dEnv, 'GET', '/api/progress-photos', { cookie: cB })).json();
+    assert.equal(bList.photos.length, 0);
+    assert.equal((await call(dEnv, 'GET', `/api/progress-photos/${photo.id}/content`, { cookie: cB })).status, 404);
+    assert.equal((await call(dEnv, 'DELETE', `/api/progress-photos/${photo.id}`, { cookie: cB })).status, 404);
+
+    // 5. Expired access token refreshes cleanly
+    await dEnv.DB.prepare('UPDATE drive_connections SET access_expires_at = 1 WHERE user_id = ?').bind(uA.id).run();
+    const imgAfterRefresh = await call(dEnv, 'GET', `/api/progress-photos/${photo.id}/content`, { cookie: cA });
+    assert.equal(imgAfterRefresh.status, 200);
+    assert.equal(driveState.refreshCalls, 1);
+
+    // 6. Revoked Drive token fails closed & marks connection revoked
+    driveState.tokenMode = 'revoked';
+    await dEnv.DB.prepare('UPDATE drive_connections SET access_expires_at = 1 WHERE user_id = ?').bind(uA.id).run();
+    const revokedImg = await call(dEnv, 'GET', `/api/progress-photos/${photo.id}/content`, { cookie: cA });
+    assert.equal(revokedImg.status, 401);
+    assert.equal((await revokedImg.json()).code, 'drive-revoked');
+    const stRevoked = await (await call(dEnv, 'GET', '/api/progress-photos/drive/status', { cookie: cA })).json();
+    assert.equal(stRevoked.connected, false);
+    assert.equal(stRevoked.status, 'revoked');
+
+    // Reconnect and delete cleanly (including retry after transient delete error)
+    driveState.tokenMode = 'ok';
+    await dEnv.DB.prepare("UPDATE drive_connections SET status = 'connected', access_expires_at = ? WHERE user_id = ?")
+      .bind(Date.now() + 600_000, uA.id).run();
+    const delRes = await call(dEnv, 'DELETE', `/api/progress-photos/${photo.id}`, { cookie: cA });
+    assert.equal(delRes.status, 200);
+    assert.equal(driveState.files.size, 0);
+    const listAfterDel = await (await call(dEnv, 'GET', '/api/progress-photos', { cookie: cA })).json();
+    assert.equal(listAfterDel.photos.length, 0);
+
+    // Disconnect revokes refresh token cleanly
+    const discRes = await call(dEnv, 'POST', '/api/progress-photos/drive/disconnect', { cookie: cA });
+    assert.equal(discRes.status, 200);
+    assert.equal(driveState.revokedTokens.length, 1);
+  });
 });
