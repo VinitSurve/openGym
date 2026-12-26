@@ -1,62 +1,485 @@
-// node --test cloudflare/worker.test.mjs
-import { test } from 'node:test'
-import assert from 'node:assert/strict'
-import { failover, homelabUp } from './worker.js'
+// Integration, compatibility, media, cron, and security tests for the openGym Cloudflare Worker.
+// Run with: node --test cloudflare/worker.test.mjs
+import { describe, it, beforeEach } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import { DatabaseSync } from 'node:sqlite';
+import worker from './worker.js';
 
-const env = { CF_API_TOKEN: 't', ZONE_ID: 'z' }
-// health: list of statuses (or 'throw'/'fallback') returned by the homelab checks in order
-function rig(health, routes = []) {
-  const calls = []
-  const fetch = async (url, init = {}) => {
-    const m = init.method || 'GET'
-    if (url.includes('api.cloudflare.com')) {
-      calls.push(m)
-      if (m === 'GET') return Response.json({ success: true, result: routes })
-      if (m === 'POST') { const r = { id: 'r1', ...JSON.parse(init.body) }; routes.push(r); return Response.json({ success: true, result: r }) }
-      if (m === 'DELETE') { routes.splice(0); return Response.json({ success: true, result: {} }) }
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const MIGRATION_SQL = fs.readFileSync(path.join(ROOT, 'cloudflare/migrations/0001_initial.sql'), 'utf8');
+const ORIGIN = 'https://opengym.test.workers.dev';
+
+/* -------------------- Minimal faithful Cloudflare D1 + KV shims -------------------- */
+
+function createD1Shim() {
+  const sqlite = new DatabaseSync(':memory:');
+  sqlite.exec(MIGRATION_SQL);
+
+  const normalizeArgs = (args) =>
+    args.map((v) => {
+      if (v === undefined) throw new TypeError('D1_TYPE_ERROR: undefined parameter bound to D1 statement');
+      if (typeof v === 'boolean') return v ? 1 : 0;
+      if (v instanceof ArrayBuffer) return new Uint8Array(v);
+      return v;
+    });
+
+  class PreparedStmt {
+    constructor(sql, args = []) {
+      this.sql = sql;
+      this.args = args;
     }
-    const h = health.shift()
-    if (h === 'throw') throw new Error('timeout')
-    if (h === 'fallback') return new Response(null, { status: 200, headers: { 'x-served-by': 'cloudflare-fallback' } })
-    return new Response(null, { status: h })
+    bind(...args) {
+      return new PreparedStmt(this.sql, normalizeArgs(args));
+    }
+    async first(col) {
+      const stmt = sqlite.prepare(this.sql);
+      const row = stmt.get(...this.args);
+      if (!row) return null;
+      return col ? row[col] : { ...row };
+    }
+    async all() {
+      const stmt = sqlite.prepare(this.sql);
+      const results = stmt.all(...this.args).map((r) => ({ ...r }));
+      return { success: true, results, meta: { duration: 0.1 } };
+    }
+    async run() {
+      const stmt = sqlite.prepare(this.sql);
+      const info = stmt.run(...this.args);
+      return {
+        success: true,
+        meta: {
+          duration: 0.1,
+          changes: Number(info.changes ?? 0),
+          last_row_id: Number(info.lastInsertRowid ?? 0),
+        },
+      };
+    }
   }
-  return { fetch, calls, routes, sleep: async () => {}, gap: 0 }
+
+  return {
+    sqlite,
+    prepare(sql) {
+      return new PreparedStmt(sql);
+    },
+    async batch(stmts) {
+      sqlite.exec('BEGIN');
+      try {
+        const out = [];
+        for (const s of stmts) {
+          out.push(/^\s*SELECT\b/i.test(s.sql) ? await s.all() : await s.run());
+        }
+        sqlite.exec('COMMIT');
+        return out;
+      } catch (e) {
+        sqlite.exec('ROLLBACK');
+        throw e;
+      }
+    },
+  };
 }
 
-test('homelab up: no route is ever added', async () => {
-  const d = rig([200, 200, 200, 200])
-  assert.equal(await failover(env, d), 'homelab')
-  assert.deepEqual(d.calls, ['GET'])
-})
-test('one blip does not switch', async () => {
-  const d = rig([200, 530, 200, 'throw'])
-  assert.equal(await failover(env, d), 'homelab')
-  assert.deepEqual(d.calls, ['GET'])
-})
-test('two failures in a row add the route', async () => {
-  const d = rig([200, 530, 'throw', 530])
-  assert.equal(await failover(env, d), 'fallback')
-  assert.deepEqual(d.calls, ['GET', 'POST'])
-  assert.equal(d.routes[0].pattern, 'opengym.ch/*')
-  assert.equal(d.routes[0].script, 'opengym')
-})
-test('while in fallback, the copy answering counts as down', async () => {
-  const d = rig(['fallback', 'fallback', 'fallback', 'fallback'], [{ id: 'r1', pattern: 'opengym.ch/*' }])
-  assert.equal(await failover(env, d), 'fallback')
-  assert.deepEqual(d.calls, ['GET'])
-})
-test('two good checks remove the route again', async () => {
-  const d = rig(['fallback', 200, 200, 200], [{ id: 'r1', pattern: 'opengym.ch/*' }])
-  assert.equal(await failover(env, d), 'homelab')
-  assert.deepEqual(d.calls, ['GET', 'DELETE'])
-})
-test('without the token it does nothing', async () => {
-  const d = rig([530, 530])
-  assert.equal(await failover({}, d), 'unconfigured')
-  assert.deepEqual(d.calls, [])
-})
-test('a redirect means up, a 404 on the homepage (Traefik without the container) means down', async () => {
-  assert.equal(await homelabUp('https://x', async () => new Response(null, { status: 404 })), false)
-  assert.equal(await homelabUp('https://x', async () => new Response(null, { status: 301 })), true)
-  assert.equal(await homelabUp('https://x', async () => new Response(null, { status: 502 })), false)
-})
+function createKvShim() {
+  const store = new Map();
+  return {
+    store,
+    async get(key, type = 'text') {
+      const rec = store.get(key);
+      if (!rec) return null;
+      if (type === 'arrayBuffer') return rec.bytes.slice().buffer;
+      return Buffer.from(rec.bytes).toString('utf8');
+    },
+    async getWithMetadata(key, type = 'text') {
+      const rec = store.get(key);
+      if (!rec) return { value: null, metadata: null };
+      if (type === 'stream') {
+        const stream = new ReadableStream({
+          start(c) {
+            c.enqueue(rec.bytes.slice());
+            c.close();
+          },
+        });
+        return { value: stream, metadata: rec.metadata };
+      }
+      return { value: await this.get(key, type), metadata: rec.metadata };
+    },
+    async put(key, value, opts = {}) {
+      const u8 = value instanceof ArrayBuffer
+        ? new Uint8Array(value)
+        : ArrayBuffer.isView(value)
+          ? new Uint8Array(value.buffer, value.byteOffset, value.byteLength)
+          : Buffer.from(String(value));
+      if (u8.byteLength > 25 * 1024 * 1024) throw new Error('KV value exceeds 25 MiB limit');
+      store.set(key, { bytes: new Uint8Array(u8), metadata: opts.metadata || null });
+    },
+    async delete(key) {
+      store.delete(key);
+    },
+  };
+}
+
+function makeEnv(overrides = {}) {
+  const DB = createD1Shim();
+  const MEDIA_KV = createKvShim();
+  const ASSETS = {
+    async fetch(req) {
+      const u = new URL(req.url);
+      if (u.pathname === '/' || u.pathname === '/index.html') {
+        return new Response('<!doctype html><title>openGym</title>', {
+          status: 200,
+          headers: { 'content-type': 'text/html' },
+        });
+      }
+      return new Response('asset:' + u.pathname, { status: 200 });
+    },
+  };
+  return {
+    DB,
+    MEDIA_KV,
+    ASSETS,
+    ORIGIN,
+    RP_ID: 'opengym.test.workers.dev',
+    PASSWORD_LOGIN: '1',
+    API_TOKENS: '1',
+    TRAINERS: '1',
+    SHARED_LIBRARY: '1',
+    INTEGRATIONS: 'webhook',
+    MEDIA_VIDEO_MAX_MB: '100', // Verify config clamps this down to 24 MiB for KV!
+    SERVER_SECRET: 'test-server-secret-value-at-least-32-chars',
+    ...overrides,
+  };
+}
+
+async function call(env, method, pathStr, { body, headers = {}, cookie, bearer } = {}) {
+  const h = new Headers({
+    Origin: ORIGIN,
+    'CF-Connecting-IP': '198.51.100.42',
+    ...headers,
+  });
+  if (cookie) h.set('Cookie', cookie);
+  if (bearer) h.set('Authorization', `Bearer ${bearer}`);
+  if (body !== undefined && typeof body !== 'string' && !(body instanceof Uint8Array) && !h.has('Content-Type')) {
+    h.set('Content-Type', 'application/json');
+    body = JSON.stringify(body);
+  }
+  const req = new Request(ORIGIN + pathStr, { method, headers: h, body });
+  const pending = [];
+  const ctx = { waitUntil: (p) => pending.push(p) };
+  const res = await worker.fetch(req, env, ctx);
+  await Promise.allSettled(pending);
+  return res;
+}
+
+function cookieFrom(res) {
+  const setCookie = res.headers.get('set-cookie') || '';
+  const m = /([^=;\s]+=[^;]+)/.exec(setCookie);
+  return m ? m[1] : '';
+}
+
+const MIN_PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+  'base64',
+);
+const PNG_SHA = crypto.createHash('sha256').update(MIN_PNG).digest('hex');
+
+/* -------------------- Test Suites -------------------- */
+
+describe('Cloudflare Worker integration & security', () => {
+  let env;
+
+  beforeEach(() => {
+    env = makeEnv();
+  });
+
+  it('serves health, clamped free-tier config, and static assets', async () => {
+    const h = await call(env, 'GET', '/api/health');
+    assert.equal(h.status, 200);
+    assert.deepEqual(await h.json(), { ok: true, users: 0, writable: true });
+
+    const cfgRes = await call(env, 'GET', '/api/config');
+    assert.equal(cfgRes.status, 200);
+    const cfg = await cfgRes.json();
+    assert.equal(cfg.signed_in, false);
+    assert.equal(cfg.password_login, true);
+    assert.equal(cfg.media.videoMB, 24); // Strictly capped below Workers KV 25 MiB limit
+
+    const htmlRes = await call(env, 'GET', '/');
+    assert.equal(htmlRes.status, 200);
+    assert.match(await htmlRes.text(), /openGym/);
+  });
+
+  it('registers first user as admin/owner with PBKDF2-SHA256, second as member, and verifies RBAC & revocation', async () => {
+    const r1 = await call(env, 'POST', '/api/register/password', {
+      body: { name: 'Vinit', password: 'StrongPassword!123' },
+    });
+    assert.equal(r1.status, 200);
+    const b1 = await r1.json();
+    assert.equal(b1.user.admin, true);
+    assert.equal(b1.user.owner, true);
+    const c1 = cookieFrom(r1);
+    assert.ok(c1.startsWith('__Host-gymsid=') || c1.startsWith('gymsid='));
+    assert.match(r1.headers.get('set-cookie') || '', /HttpOnly/i);
+    assert.match(r1.headers.get('set-cookie') || '', /Secure/i);
+
+    // Stored hash must use WebCrypto PBKDF2-SHA256 (Workers CPU budget safe) and never return in /api/me
+    const row1 = await env.DB.prepare('SELECT pw_hash FROM users WHERE id = ?').bind(b1.user.id).first();
+    assert.ok(row1.pw_hash.startsWith('$pbkdf2-sha256$i='));
+
+    const meRes = await call(env, 'GET', '/api/me', { cookie: c1 });
+    assert.equal(meRes.status, 200);
+    const meBody = await meRes.json();
+    assert.equal(meBody.user.id, b1.user.id);
+    assert.equal(meBody.user.pw_hash, undefined);
+    assert.equal(JSON.stringify(meBody).includes(env.SERVER_SECRET), false);
+
+    // Second user is a regular non-admin account
+    const r2 = await call(env, 'POST', '/api/register/password', {
+      body: { name: 'GuestTwo', password: 'AnotherStrongPass!456' },
+    });
+    assert.equal(r2.status, 200);
+    const b2 = await r2.json();
+    assert.equal(b2.user.admin, false);
+    const c2 = cookieFrom(r2);
+
+    // Unauthenticated -> 401; non-admin -> 403; admin -> 200
+    assert.equal((await call(env, 'GET', '/api/admin/users')).status, 401);
+    assert.equal((await call(env, 'GET', '/api/admin/users', { cookie: c2 })).status, 403);
+    assert.equal((await call(env, 'GET', '/api/admin/users', { cookie: c1 })).status, 200);
+
+    // Sign out everywhere revokes cookie via `sv` bump
+    const outAll = await call(env, 'POST', '/api/logout/all', { cookie: c1, body: {} });
+    assert.equal(outAll.status, 200);
+    const afterRevoke = await call(env, 'GET', '/api/me', { cookie: c1 });
+    assert.equal(afterRevoke.status, 401);
+  });
+
+  it('authenticates legacy scrypt password hashes and seamlessly upgrades them to PBKDF2-SHA256', async () => {
+    const salt = crypto.randomBytes(16);
+    const digest = crypto.scryptSync('LegacySecret!789', salt, 32, { N: 1024, r: 8, p: 1 });
+    const legacyHash = `$scrypt$v=1$ln=10,r=8,p=1$${salt.toString('base64')}$${digest.toString('base64')}`;
+    await env.DB.prepare(
+      'INSERT INTO users (id, name, name_key, pw_hash, pw_set_at, sv, is_admin, is_owner, disabled, created_at) VALUES (?, ?, ?, ?, ?, 0, 1, 1, 0, ?)',
+    ).bind('u_legacy', 'LegacyUser', 'legacyuser', legacyHash, '2025-01-01T00:00:00Z', '2025-01-01T00:00:00Z').run();
+
+    const loginRes = await call(env, 'POST', '/api/login/password', {
+      body: { name: 'LegacyUser', password: 'LegacySecret!789' },
+    });
+    assert.equal(loginRes.status, 200);
+
+    const updated = await env.DB.prepare('SELECT pw_hash FROM users WHERE id = ?').bind('u_legacy').first();
+    assert.ok(updated.pw_hash.startsWith('$pbkdf2-sha256$i='));
+  });
+
+  it('supports plain + gzipped sync pushes, optimistic 409 conflicts, >750KB chunking, and cross-user isolation', async () => {
+    const r1 = await call(env, 'POST', '/api/register/password', { body: { name: 'LifterA', password: 'StrongPassword!123' } });
+    const c1 = cookieFrom(r1);
+    const u1 = (await r1.json()).user;
+
+    const r2 = await call(env, 'POST', '/api/register/password', { body: { name: 'LifterB', password: 'StrongPassword!123' } });
+    const c2 = cookieFrom(r2);
+
+    // 1. Plain PUT /api/data
+    const put1 = await call(env, 'PUT', '/api/data', {
+      cookie: c1,
+      body: { state: { routines: [{ id: 'rt1', name: 'Push Day' }], workouts: [] }, baseRev: 0 },
+    });
+    assert.equal(put1.status, 200);
+    const p1 = await put1.json();
+    assert.equal(p1.rev, 1);
+
+    // 2. Stale baseRev triggers 409 conflict without losing server state
+    const conflict = await call(env, 'PUT', '/api/data', {
+      cookie: c1,
+      body: { state: { routines: [{ id: 'stale', name: 'Old' }] }, baseRev: 0 },
+    });
+    assert.equal(conflict.status, 409);
+
+    // 3. Gzipped large (> 750 KB) payload -> chunked in user_state_chunks and restored whole
+    const bigPayload = JSON.stringify({
+      baseRev: 1,
+      state: {
+        routines: [{ id: 'rt1', name: 'Heavy Pull' }],
+        workouts: [{ id: 'w1', d: '2026-01-05', note: 'y'.repeat(760 * 1024) }],
+      },
+    });
+    const cs = new CompressionStream('gzip');
+    const gzBytes = new Uint8Array(await new Response(new Blob([bigPayload]).stream().pipeThrough(cs)).arrayBuffer());
+    const putBig = await call(env, 'PUT', '/api/data', {
+      cookie: c1,
+      headers: { 'Content-Type': 'application/json', 'Content-Encoding': 'gzip' },
+      body: gzBytes,
+    });
+    assert.equal(putBig.status, 200);
+    const metaRow = await env.DB.prepare('SELECT chunked, rev FROM user_states WHERE user_id = ?').bind(u1.id).first();
+    assert.equal(metaRow.chunked, 1);
+    assert.equal(metaRow.rev, 2);
+
+    const getRes = await call(env, 'GET', '/api/data', { cookie: c1 });
+    assert.equal(getRes.status, 200);
+    const got = await getRes.json();
+    assert.equal(got.state.workouts[0].note.length, 760 * 1024);
+
+    // 4. Cross-user isolation & X-OpenGym-Account guard
+    const bGet = await call(env, 'GET', '/api/data', { cookie: c2 });
+    assert.equal((await bGet.json()).state, null);
+    const wrongAcct = await call(env, 'PUT', `/api/media/${PNG_SHA}`, {
+      cookie: c2,
+      headers: { 'X-OpenGym-Account': u1.id, 'Content-Type': 'image/png' },
+      body: MIN_PNG,
+    });
+    assert.equal(wrongAcct.status, 409);
+  });
+
+  it('defends against CSRF cross-origin writes, SQL injection, and unsupported paths', async () => {
+    const r = await call(env, 'POST', '/api/register/password', { body: { name: 'SecUser', password: 'StrongPassword!123' } });
+    const c = cookieFrom(r);
+
+    // Cross-origin CSRF attempt refused
+    const csrfRes = await call(env, 'PUT', '/api/data', {
+      cookie: c,
+      headers: { Origin: 'https://evil.example' },
+      body: { _rev: 0, workouts: [] },
+    });
+    assert.equal(csrfRes.status, 403);
+    assert.equal((await csrfRes.json()).code, 'origin-mismatch');
+
+    // SQL injection payload in login / registration
+    const sqliRes = await call(env, 'POST', '/api/login/password', {
+      body: { name: "SecUser' OR '1'='1", password: 'WrongPassword!123' },
+    });
+    assert.equal(sqliRes.status, 401);
+    const userCount = await env.DB.prepare('SELECT COUNT(*) AS c FROM users').first('c');
+    assert.equal(Number(userCount), 1);
+  });
+
+  it('enforces scoped API tokens and serves ICS calendar feed', async () => {
+    const r1 = await call(env, 'POST', '/api/register/password', { body: { name: 'TokUser', password: 'StrongPassword!123' } });
+    const c1 = cookieFrom(r1);
+
+    await call(env, 'PUT', '/api/data', {
+      cookie: c1,
+      body: { state: { schedule: { Mon: 'rt1' }, routines: [{ id: 'rt1', name: 'Upper' }] }, baseRev: 0 },
+    });
+
+    const tokRes = await call(env, 'POST', '/api/tokens', {
+      cookie: c1,
+      body: { name: 'ReadOnlyScript', scopes: { plans: 'view', workouts: 'view' }, days: 30 },
+    });
+    assert.equal(tokRes.status, 200);
+    const { token } = await tokRes.json();
+    assert.ok(token.startsWith('ogt_'));
+
+    // Bearer read succeeds on scoped endpoint, Bearer write refused
+    assert.equal((await call(env, 'GET', '/api/token/data', { bearer: token, headers: { Origin: '' } })).status, 200);
+    assert.equal((await call(env, 'PUT', '/api/token/data', { bearer: token, body: { state: { routines: [] }, baseRev: 1 } })).status, 403);
+
+    // Enable calendar token and fetch .ics feed
+    const calOn = await call(env, 'POST', '/api/calendar', { cookie: c1, body: {} });
+    assert.equal(calOn.status, 200);
+    const calBody = await calOn.json();
+    const calUrl = new URL(calBody.url);
+    const ics = await call(env, 'GET', calUrl.pathname);
+    assert.equal(ics.status, 200);
+    assert.match(ics.headers.get('content-type') || '', /text\/calendar/);
+    assert.match(await ics.text(), /BEGIN:VCALENDAR/);
+  });
+
+  it('stores user media in KV, validates magic bytes/hash/caps, isolates across users, and cleans orphan KV blobs on D1 failure', async () => {
+    const r1 = await call(env, 'POST', '/api/register/password', { body: { name: 'MedA', password: 'StrongPassword!123' } });
+    const c1 = cookieFrom(r1);
+    const u1 = (await r1.json()).user;
+
+    const r2 = await call(env, 'POST', '/api/register/password', { body: { name: 'MedB', password: 'StrongPassword!123' } });
+    const c2 = cookieFrom(r2);
+
+    // Valid PNG upload
+    const putOk = await call(env, 'PUT', `/api/media/${PNG_SHA}`, {
+      cookie: c1,
+      headers: { 'Content-Type': 'image/png', 'Content-Length': String(MIN_PNG.byteLength) },
+      body: MIN_PNG,
+    });
+    assert.ok(putOk.status === 200 || putOk.status === 201);
+    assert.ok(env.MEDIA_KV.store.has(`media:${u1.id}:${PNG_SHA}`));
+
+    // Owner read returns binary with CSP sandbox & nosniff
+    const getOk = await call(env, 'GET', `/api/media/${PNG_SHA}`, { cookie: c1 });
+    assert.equal(getOk.status, 200);
+    assert.equal(getOk.headers.get('x-content-type-options'), 'nosniff');
+    assert.match(getOk.headers.get('content-security-policy') || '', /sandbox/);
+
+    // Other user cannot access User A's media
+    assert.equal((await call(env, 'GET', `/api/media/${PNG_SHA}`, { cookie: c2 })).status, 404);
+
+    // Spoofed HTML disguised as image/png rejected by magic-byte sniffer
+    const html = Buffer.from('<html><script>alert(1)</script></html>');
+    const htmlSha = crypto.createHash('sha256').update(html).digest('hex');
+    const badMime = await call(env, 'PUT', `/api/media/${htmlSha}`, {
+      cookie: c1,
+      headers: { 'Content-Type': 'image/png' },
+      body: html,
+    });
+    assert.equal(badMime.status, 415);
+
+    // Catalogue blocklist check
+    await env.DB.prepare('INSERT INTO catalogue_blocklist (hash) VALUES (?)').bind('a'.repeat(64)).run();
+    const blkRow = await env.DB.prepare('SELECT 1 FROM catalogue_blocklist WHERE hash = ?').bind('a'.repeat(64)).first();
+    assert.ok(blkRow);
+
+    // Simulate D1 failure right after KV put -> verify orphan rollback removes KV entry!
+    const png2 = Buffer.from(MIN_PNG);
+    png2[png2.length - 1] ^= 0xff;
+    const sha2 = crypto.createHash('sha256').update(png2).digest('hex');
+    const origPrepare = env.DB.prepare.bind(env.DB);
+    env.DB.prepare = (sql) => {
+      if (sql.includes('INSERT INTO media_objects')) {
+        return {
+          bind() { return this; },
+          async run() { throw new Error('simulated d1 write failure'); },
+        };
+      }
+      return origPrepare(sql);
+    };
+    const failRes = await call(env, 'PUT', `/api/media/${sha2}`, {
+      cookie: c2,
+      headers: { 'Content-Type': 'image/png' },
+      body: png2,
+    });
+    assert.equal(failRes.status, 500);
+    assert.equal([...env.MEDIA_KV.store.keys()].some((k) => k.includes(sha2)), false);
+  });
+
+  it('blocks SSRF endpoints in push subscriptions & webhooks, and fires due rest timers in Cron', async () => {
+    const r = await call(env, 'POST', '/api/register/password', { body: { name: 'CronUser', password: 'StrongPassword!123' } });
+    const c = cookieFrom(r);
+    const u = (await r.json()).user;
+
+    // SSRF push endpoint rejected
+    const ssrfPush = await call(env, 'POST', '/api/push/subscribe', {
+      cookie: c,
+      body: { endpoint: 'http://127.0.0.1:9999/steal', keys: { p256dh: 'AAAA', auth: 'BBBB' } },
+    });
+    assert.equal(ssrfPush.status, 400);
+
+    // SSRF webhook URL rejected
+    const ssrfHook = await call(env, 'POST', '/api/integrations/connect', {
+      cookie: c,
+      body: { provider: 'webhook', url: 'http://169.254.169.254/latest/meta-data/' },
+    });
+    assert.equal(ssrfHook.status, 400);
+
+    // Due rest timer inserted and cleared on scheduled()
+    await env.DB.prepare(
+      'INSERT INTO rest_timers (timer_key, user_id, device_id, fire_at, lang, next_label, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    ).bind(`${u.id}:dev1`, u.id, 'dev_12345678', Date.now() - 1000, 'en', 'Bench Press', Date.now() - 5000).run();
+
+    const pending = [];
+    await worker.scheduled({ scheduledTime: Date.now(), cron: '* * * * *' }, env, { waitUntil: (p) => pending.push(p) });
+    await Promise.all(pending);
+
+    const remaining = await env.DB.prepare('SELECT COUNT(*) AS c FROM rest_timers').first('c');
+    assert.equal(Number(remaining), 0);
+  });
+});

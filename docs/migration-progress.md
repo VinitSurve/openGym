@@ -51,3 +51,10 @@ Branch: `cloudflare-native-migration`
 - Created `scripts/cloudflare/migrate-data.mjs`: creates non-destructive `DATA_DIR` backup copy, validates duplicate emails & foreign keys, chunks states (`> 60 KB` for SQL file statement limits), enforces `<= 24 MiB` KV cap, uploads media with KV-orphan rollback on D1 failure, and verifies row counts (`UNION ALL`), `PRAGMA foreign_key_check`, and KV existence.
 - Executed synthetic end-to-end migration verification against local D1 & KV (including `760 KB` chunked state -> 13 chunks + PNG media blob -> KV + `org.json` + `audit.log` -> `0` mismatches, `0` missing KV keys).
 - Created `docs/data-migration.md` and `docs/rollback.md`, and updated `.gitignore` to ignore `.dev.vars` and `backups/`.
+
+### Milestone 6 — Deployment & Secret Configuration (In Progress)
+- Pending remote D1 migrations, catalogue blocklist seeding, `SERVER_SECRET` provisioning, and `wrangler deploy`.
+
+### Milestone 7 — Complete QA (Unit, Integration, Security, E2E, PWA) (In Progress)
+- Added `cloudflare/worker.test.mjs` using an in-memory SQLite (`node:sqlite`) D1 shim running `0001_initial.sql`, KV shim, and Web `CompressionStream('gzip')`.
+- Verified `8/8` integration and security suites passing (`node --test cloudflare/worker.test.mjs`): health & free-tier config (`videoMB=24`), PBKDF2-SHA256 & legacy scrypt rehash, RBAC & session revocation, gzipped & >750 KB chunked state sync + `409` conflict handling, CSRF origin rejection, SQLi safety, scoped `ogt_` API tokens & `.ics` calendar, KV media upload/magic-byte validation/cross-user isolation/orphan-blob rollback, SSRF blocking, and Cron rest-timer execution.
