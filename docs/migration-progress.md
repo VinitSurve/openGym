@@ -10,8 +10,8 @@ Branch: `cloudflare-native-migration`
 | **Milestone 1** | Full Audit & Target Architecture | Completed | 100% |
 | **Milestone 2** | Cloudflare Infrastructure Setup | Completed | 100% |
 | **Milestone 3** | Backend Migration (Workers + D1 + KV) | Completed | 100% |
-| **Milestone 4** | Frontend & PWA Integration | In Progress | 0% |
-| **Milestone 5** | Data Migration Tooling & Verification | Pending | 0% |
+| **Milestone 4** | Frontend & PWA Integration | Completed | 100% |
+| **Milestone 5** | Data Migration Tooling & Verification | In Progress | 50% |
 | **Milestone 6** | Deployment & Secret Configuration | Pending | 0% |
 | **Milestone 7** | Complete QA (Unit, Integration, Security, E2E, PWA) | Pending | 0% |
 | **Milestone 8** | Final Documentation & PR | Pending | 0% |
@@ -39,3 +39,9 @@ Branch: `cloudflare-native-migration`
 - **Step 3.2 (Core & Auth)**: Implemented `config.js`, `crypto.js` (WebCrypto PBKDF2-SHA256 + AES-GCM + HMAC), `http.js` (gzip DecompressionStream, CORS, CSRF), `rate-limit.js` (D1-backed backoff/windows), `audit.js`, `session.js`, `auth.js`, and `oidc.js`.
 - **Step 3.3 (Data, Media, Push & Subsystems)**: Implemented `data.js` (chunked `user_states`), `tokens.js` (`ogt_` + ICS + OAuth 2.1), `media.js` (KV blobs + orphan rollback + MP4/magic sniffing), `webpush.js` + `push.js` (RFC 8291/8292 + Cron reminders), `admin.js`, `watch.js`, `integrations.js`, `library.js`, `trainers.js`, `coach.js`, and `cloudflare/worker.js`.
 - Verified Wrangler bundle builds cleanly (`2231.53 KiB` raw / `426.53 KiB` gzipped < 3 MiB Workers Free limit).
+
+### Milestone 4 — Frontend & PWA Integration (Completed)
+- Verified same-origin `/api/*` routing, `config.signed_in`, `config.gzip_body`, `config.media.videoMB=24`, and `409` optimistic sync conflict handling in `frontend/src/lib/api.js`, `frontend/src/lib/media-limits.js`, and `frontend/src/store/useStore.js`.
+- Verified `frontend/public/sw.js` + `dist/sw.js` app shell precaching (`LAZY` asset stamp, `CACHE = 'opengym-rt-...'`), `/api/` network pass-through, and persistent `/exercise-media/` LRU cache (`MEDIA = 'opengym-media-v1'`, 150 MB / 3,000 items).
+- Added explicit `Cache-Control: no-cache` headers for `/` and `/index.html` alongside immutable `/assets/*` and `/sw.js` `no-cache, no-store, must-revalidate` in `cloudflare/_headers`.
+- Executed `frontend` Vitest suite (`1,024/1,025` files / `11,904` tests on parallel run; timing-sensitive `src/lib/watch-sync.sim.test.js` verified `29/29` passing standalone) and rebuilt `dist/` (`13,367` files staged).
