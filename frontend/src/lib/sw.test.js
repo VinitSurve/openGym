@@ -173,7 +173,7 @@ describe('sw.js re-registers a rotated push subscription with the page\'s device
   }
   const rotate = async () => {
     const sent = []
-    globalThis.fetch = async (url, init) => { sent.push([String(url), JSON.parse(init.body)]); return { ok: true, status: 200 } }
+    globalThis.fetch = async (url, init) => { sent.push([String(url), JSON.parse(init.body), init]); return { ok: true, status: 200 } }
     await fire('pushsubscriptionchange', { oldSubscription: { endpoint: 'https://push.example/e1', options: rotated.options }, newSubscription: rotated })
     return sent
   }
@@ -195,10 +195,74 @@ describe('sw.js re-registers a rotated push subscription with the page\'s device
   it('sends the device id the page left', async () => {
     await loadSW()
     await (await globalThis.caches.open(DEVICE_CACHE)).put(DEVICE_URL, new Response('dev1234abcd'))
-    expect(await rotate()).toEqual([['api/push/subscribe', {
+    const sent = await rotate()
+    expect(sent.map(([u, b]) => [u, b])).toEqual([['api/push/subscribe', {
       subscription: { endpoint: 'https://push.example/e2', keys: { p256dh: 'p2', auth: 'a2' } },
       deviceId: 'dev1234abcd'
     }]])
+    expect(sent[0][2].credentials).toBe('include')
+  })
+
+  it('routes pushsubscriptionchange to stamped external Worker API origin with credentials: include on Vercel builds', async () => {
+    const { stampSw } = await import('../../scripts/sw-stamp.mjs')
+    const stamped = stampSw(swSrc, { stamp: 'vercelfix1', lazy: [], apiBase: 'https://opengym.survevinit56.workers.dev' })
+    const sent = []
+    const store = new Map()
+    const caches = {
+      open: async n => {
+        if (!store.has(n)) store.set(n, new Map())
+        const m = store.get(n)
+        return { match: async k => m.get(k), put: async (k, v) => { m.set(k, v) } }
+      },
+      keys: async () => [...store.keys()],
+      match: async () => undefined,
+      delete: async n => store.delete(n),
+    }
+    const listeners = {}
+    const swSelf = {
+      addEventListener: (ev, fn) => { listeners[ev] = fn },
+      registration: { pushManager: { getSubscription: async () => null } },
+      clients: { claim: async () => {}, matchAll: async () => [] },
+    }
+    const fetchFn = async (url, init) => { sent.push([String(url), init]); return { ok: true, status: 200 } }
+    new Function('self', 'caches', 'fetch', 'location', stamped)(swSelf, caches, fetchFn, new URL('https://opengym.vercel.app/sw.js'))
+    await (await caches.open(DEVICE_CACHE)).put(DEVICE_URL, new Response('devVercel99'))
+    let wait
+    await listeners.pushsubscriptionchange({
+      waitUntil: p => { wait = p },
+      oldSubscription: { endpoint: 'https://push.example/e1', options: rotated.options },
+      newSubscription: rotated,
+    })
+    await wait
+    expect(sent).toHaveLength(1)
+    expect(sent[0][0]).toBe('https://opengym.survevinit56.workers.dev/api/push/subscribe')
+    expect(sent[0][1].credentials).toBe('include')
+    expect(JSON.parse(sent[0][1].body)).toEqual({
+      subscription: { endpoint: 'https://push.example/e2', keys: { p256dh: 'p2', auth: 'a2' } },
+      deviceId: 'devVercel99',
+    })
+
+    // Rejects non-https non-localhost external API origin, falling back safely to relative route
+    const badStamped = stampSw(swSrc, { stamp: 'bad1', lazy: [], apiBase: 'http://evil.example' })
+    const badSent = []
+    const badListeners = {}
+    new Function('self', 'caches', 'fetch', 'location', badStamped)(
+      {
+        addEventListener: (ev, fn) => { badListeners[ev] = fn },
+        registration: { pushManager: { getSubscription: async () => null } },
+        clients: {},
+      },
+      caches,
+      async (url, init) => { badSent.push([String(url), init]); return { ok: true, status: 200 } },
+      new URL('https://opengym.vercel.app/sw.js')
+    )
+    await badListeners.pushsubscriptionchange({
+      waitUntil: p => { wait = p },
+      oldSubscription: { endpoint: 'https://push.example/e1', options: rotated.options },
+      newSubscription: rotated,
+    })
+    await wait
+    expect(badSent[0][0]).toBe('api/push/subscribe')
   })
 
   it('with nothing left there, sends the subscription alone, as before', async () => {

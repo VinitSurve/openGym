@@ -4,7 +4,7 @@ import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
-import { lazyAssets, stampSw } from './scripts/sw-stamp.mjs'
+import { lazyAssets, stampSw, stampSwApiBase } from './scripts/sw-stamp.mjs'
 import { mobileViewport } from './src/lib/viewport-zoom.js'
 
 const backend = process.env.API_TARGET || 'http://127.0.0.1:3000'
@@ -62,6 +62,18 @@ const umami = {
 // build into a private outDir left `__BUILD__` unstamped in its sw.js.
 // The worker also gets the build's code that loads on demand (`__LAZY__`, scripts/sw-stamp.mjs),
 // so it is there offline before the page has ever needed it.
+const validatedApiBase = (() => {
+  try {
+    const trimmed = String(process.env.VITE_API_BASE || '').trim().replace(/\/+$/, '')
+    if (!trimmed) return ''
+    const u = new URL(trimmed)
+    if (u.protocol === 'https:' || (u.protocol === 'http:' && /^(localhost|127\.0\.0\.1|\[::1\])$/i.test(u.hostname))) {
+      return u.origin
+    }
+  } catch {}
+  return ''
+})()
+
 let outDir = fileURLToPath(new URL('./dist/', import.meta.url))
 let lazy = []
 const swStamp = {
@@ -77,7 +89,7 @@ const swStamp = {
     if (!existsSync(html) || !existsSync(sw)) return
     lazy = lazy.filter(u => existsSync(join(outDir, u)))
     const stamp = createHash('sha256').update(readFileSync(html)).digest('hex').slice(0, 10)
-    writeFileSync(sw, stampSw(readFileSync(sw, 'utf8'), { stamp, lazy }))
+    writeFileSync(sw, stampSwApiBase(stampSw(readFileSync(sw, 'utf8'), { stamp, lazy }), validatedApiBase))
   }
 }
 
