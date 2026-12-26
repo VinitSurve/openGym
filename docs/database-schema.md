@@ -10,10 +10,12 @@ The Cloudflare-native backend replaces JSON-file persistence (`data/db.json`, `d
    - Extracted summary columns (`rev`, `wid`, `reminder_on`, `reminder_tz`, `reminder_time`, `reminder_nudge`, `checkin_json`, `coach_consent_at`, `wrapped_json`) allow `GET /api/data/rev` and the 1-minute Cron Trigger to query metadata without parsing multi-megabyte JSON documents.
 3. **Strong Consistency for Auth & Rate Limits**:
    - `auth_challenges`, `pairings`, `device_links`, `watch_codes`, `oauth_codes`, and `rate_limits` live in D1 rather than Workers KV so one-time codes cannot be replayed across isolates or delayed by KV's 60-second eventual consistency.
-4. **KV Separation for Binary Media**:
-   - `media_objects` and `shared_media` store metadata, SHA-256 hashes, sizes, and GC grace timestamps in D1 while the raw bytes reside in `MEDIA_KV`.
+4. **External Object Storage Metadata**:
+   - `media_objects` and `shared_media` store application media metadata, SHA-256 hashes, storage provider (`supabase`), sizes, and GC grace timestamps in D1 while the raw bytes reside in the private **Supabase Storage** bucket (`opengym-media`).
+   - `progress_photos` stores personal fitness progress photo metadata (`user_id`, `idempotency_key`, `drive_file_id`, `drive_folder_id`, `folder_path`, `capture_date`, `captured_at`, `category`, `size`, `mime`, `width`, `height`, `note`, `status`) in D1 while private image bytes live exclusively in the user's **Google Drive** (`openGym/Progress Photos/User/<uid>/<YYYY>/<MM>/`).
+   - `drive_connections` and `drive_oauth_states` persist AES-GCM-sealed Google OAuth tokens and short-lived PKCE states cleanly separated from Workers KV.
 
-## Table Inventory (48 Tables)
+## Table Inventory (51 Tables)
 
 | Domain | Tables |
 |---|---|
@@ -21,6 +23,7 @@ The Cloudflare-native backend replaces JSON-file persistence (`data/db.json`, `d
 | **Auth & Accounts** | `users`, `passkeys`, `invites`, `device_links`, `auth_challenges`, `pairings`, `oidc_flows`, `oidc_handoffs`, `oidc_tickets` |
 | **Profile Sync & Presence** | `user_states`, `user_state_chunks`, `presence` |
 | **Custom Media Metadata** | `media_objects` |
+| **Private Progress Photos (Drive)** | `drive_connections`, `drive_oauth_states`, `progress_photos` |
 | **Web Push & Timers** | `push_subscriptions`, `rest_timers` |
 | **Watch Relay** | `watch_codes`, `watch_links`, `watch_mailboxes` |
 | **API Tokens & MCP OAuth** | `api_tokens`, `oauth_clients`, `oauth_requests`, `oauth_codes` |
