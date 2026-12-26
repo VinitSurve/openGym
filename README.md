@@ -355,6 +355,16 @@ What that does and doesn't mean:
 Community pull requests are written by their authors, with whatever tools they like, and reviewed
 the same way.
 
+## Hosting on Cloudflare Workers (Free Tier)
+
+openGym also runs serverlessly on Cloudflare's genuinely **Free** plan (`Workers Free` + `D1 Free` +
+`Workers KV Free` + `Workers Static Assets` — no paid plan, no R2 subscription, no custom domain
+required):
+
+- **Deploy & configure:** [Cloudflare deployment guide](docs/cloudflare-deployment.md)
+- **Architecture & free-tier limits:** [Architecture](docs/ARCHITECTURE.md) · [Free-tier limits](docs/free-tier-limits.md) · [Database schema](docs/database-schema.md)
+- **Security, testing, migration & rollback:** [Security](docs/security.md) · [Testing](docs/testing.md) · [Data migration](docs/data-migration.md) · [Rollback](docs/rollback.md)
+
 ## Sponsors
 
 **[ElfHosted](https://store.elfhosted.com/product/opengym/?utm_source=opengym&utm_medium=github&utm_campaign=opengym-sponsor)** sponsors openGym. If you'd rather not run a server, ElfHosted

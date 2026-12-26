@@ -12,9 +12,9 @@ Branch: `cloudflare-native-migration`
 | **Milestone 3** | Backend Migration (Workers + D1 + KV) | Completed | 100% |
 | **Milestone 4** | Frontend & PWA Integration | Completed | 100% |
 | **Milestone 5** | Data Migration Tooling & Verification | Completed | 100% |
-| **Milestone 6** | Deployment & Secret Configuration | Pending | 0% |
-| **Milestone 7** | Complete QA (Unit, Integration, Security, E2E, PWA) | In Progress | 0% |
-| **Milestone 8** | Final Documentation & PR | Pending | 0% |
+| **Milestone 6** | Deployment & Secret Configuration | Completed | 100% |
+| **Milestone 7** | Complete QA (Unit, Integration, Security, E2E, PWA) | Completed | 100% |
+| **Milestone 8** | Final Documentation & PR | Completed | 100% |
 
 ## Milestone Log
 
@@ -52,9 +52,19 @@ Branch: `cloudflare-native-migration`
 - Executed synthetic end-to-end migration verification against local D1 & KV (including `760 KB` chunked state -> 13 chunks + PNG media blob -> KV + `org.json` + `audit.log` -> `0` mismatches, `0` missing KV keys).
 - Created `docs/data-migration.md` and `docs/rollback.md`, and updated `.gitignore` to ignore `.dev.vars` and `backups/`.
 
-### Milestone 6 — Deployment & Secret Configuration (In Progress)
-- Pending remote D1 migrations, catalogue blocklist seeding, `SERVER_SECRET` provisioning, and `wrangler deploy`.
+### Milestone 6 — Deployment & Secret Configuration (Completed)
+- Applied D1 schema migration `0001_initial.sql` remotely to `opengym-db` (`86 commands in 6.62ms`).
+- Seeded all `13,108` built-in licensed exercise media SHA-256 hashes remotely into `catalogue_blocklist` (`2.66 MB` D1 database size).
+- Provisioned encrypted `SERVER_SECRET` via `wrangler secret put SERVER_SECRET`.
+- Configured production bindings in `cloudflare/wrangler.jsonc`: `ORIGIN = "https://opengym.survevinit56.workers.dev"`, `RP_ID = "opengym.survevinit56.workers.dev"`, `MEDIA_VIDEO_MAX_MB = 24`, `SHARE_VIDEO_MAX_MB = 24`, and `"html_handling": "none"` (required so `/index.html` returns `200 OK` without a `307` redirect that aborts `sw.js` precaching).
+- Deployed Worker (`opengym`) + `13,366` static assets (`426.53 KiB` gzipped Worker script < 3 MiB free cap) + `* * * * *` Cron trigger -> Version ID `a68dfc94-2423-4740-8d8b-b2307f62d6fb`, live at `https://opengym.survevinit56.workers.dev`.
 
-### Milestone 7 — Complete QA (Unit, Integration, Security, E2E, PWA) (In Progress)
+### Milestone 7 — Complete QA (Unit, Integration, Security, E2E, PWA) (Completed)
 - Added `cloudflare/worker.test.mjs` using an in-memory SQLite (`node:sqlite`) D1 shim running `0001_initial.sql`, KV shim, and Web `CompressionStream('gzip')`.
 - Verified `8/8` integration and security suites passing (`node --test cloudflare/worker.test.mjs`): health & free-tier config (`videoMB=24`), PBKDF2-SHA256 & legacy scrypt rehash, RBAC & session revocation, gzipped & >750 KB chunked state sync + `409` conflict handling, CSRF origin rejection, SQLi safety, scoped `ogt_` API tokens & `.ics` calendar, KV media upload/magic-byte validation/cross-user isolation/orphan-blob rollback, SSRF blocking, and Cron rest-timer execution.
+- Added `scripts/cloudflare/e2e_prod.py` and executed live headless Chromium Playwright QA against `https://opengym.survevinit56.workers.dev`: verified `/api/health`, `/api/config`, 401/403 security controls, manifest/icons/180px exercise media, Service Worker registration/activation/control, UI password account creation, D1 persistence across hard reloads, KV media upload/download & SSRF guard, offline launch & reload via Service Worker cache, reconnection sync recovery, clean account deletion, and zero console/page errors.
+
+### Milestone 8 — Final Documentation & PR (Completed)
+- Updated `README.md` and `docs/ARCHITECTURE.md`.
+- Completed documentation suite: `docs/cloudflare-deployment.md`, `docs/database-schema.md`, `docs/data-migration.md`, `docs/security.md`, `docs/testing.md`, `docs/free-tier-limits.md`, `docs/rollback.md`, and `docs/migration-progress.md`.
+- Pushed `cloudflare-native-migration` to `https://github.com/VinitSurve/openGym` and opened PR against `main`.
