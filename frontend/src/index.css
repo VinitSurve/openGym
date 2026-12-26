@@ -762,10 +762,11 @@ h4.sec{
 :root[data-theme="light"] #tabbar{background:rgba(249,249,251,.94)}
 /* 11px: the minimum text size Apple's HIG gives for iOS (11 pt) */
 #tabbar button{
-  flex:1;display:flex;flex-direction:column;align-items:center;gap:3px;
-  color:var(--label-2);font-size:var(--fs-caption2);font-weight:500;letter-spacing:.005em;padding-top:3px;
+  flex:1;min-width:0;display:flex;flex-direction:column;align-items:center;gap:3px;
+  color:var(--label-2);font-size:var(--fs-caption2);font-weight:500;letter-spacing:.005em;padding:3px 2px 0;
   transition:color var(--fast);
 }
+#tabbar button span:last-child{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 /* The inactive tint is semi-transparent, so wherever two strokes cross inside an
    icon (the calendar's hangers over its frame, the divider's caps on its sides)
    the alpha doubled up and the icon read as a stack of loose layers. Carrying the
@@ -3537,6 +3538,13 @@ button.wl-summary{width:100%;padding:0 0 10px;text-align:start;border-radius:var
   :root[data-theme="light"] .today-row:hover{background:var(--surface-3);background:color-mix(in srgb,var(--surface-2),var(--surface-3) 85%)}
 }
 
+@media (max-width:390px){
+  #tabbar{padding:6px 4px calc(6px + var(--sab))}
+  #tabbar button .icn{font-size:1.4375rem}
+  #tabbar button.start .cir{width:46px;height:46px}
+  #tabbar button.start .cir .icn{font-size:1.5rem}
+}
+
 /* --------------------------------------------------- desktop (≥1000px) --- */
 .cols{display:block}
 @media (min-width:1000px){
@@ -3559,7 +3567,7 @@ button.wl-summary{width:100%;padding:0 0 10px;text-align:start;border-radius:var
   .tiles{grid-template-columns:repeat(4,1fr)}
   .cols .tiles,.center .tiles{grid-template-columns:1fr 1fr}   /* a 300px dialog has no room for four */
   #tabbar{
-    left:50%;right:auto;bottom:16px;transform:translateX(-50%);width:520px;
+    left:50%;right:auto;bottom:16px;transform:translateX(-50%);width:580px;max-width:calc(100vw - 32px);
     border:var(--hair) solid var(--sep-op);border-radius:var(--r-xl);
     padding:7px 10px 9px;box-shadow:0 12px 40px -10px rgba(0,0,0,.5);
   }

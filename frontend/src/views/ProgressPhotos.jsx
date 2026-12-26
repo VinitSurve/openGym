@@ -28,6 +28,7 @@ import {
 } from '../lib/progress-photos.js'
 import { CustomThumb, MediaView } from '../components/CustomMedia.jsx'
 import { Button } from '../components/ui.jsx'
+import { signInAgain, canSignIn } from '../components/ServerSync.jsx'
 import Icon from '../components/Icon.jsx'
 import Heatmap from '../components/Heatmap.jsx'
 import PhotoCamera from '../components/PhotoCamera.jsx'
@@ -350,6 +351,7 @@ export default function ProgressPhotos() {
   const nav = useNavigate()
   const S = useStore(s => s.S)
   const user = useStore(s => s.user)
+  const syncStatus = useStore(s => s.sync?.status)
   const toast = useUI(s => s.toast)
 
   const [online, setOnline] = useState(() => (typeof navigator === 'undefined' ? true : navigator.onLine !== false))
@@ -357,6 +359,7 @@ export default function ProgressPhotos() {
   const [drivePhotos, setDrivePhotos] = useState([])
   const [loading, setLoading] = useState(false)
   const [loadError, setLoadError] = useState(null)
+  const [authNeeded, setAuthNeeded] = useState(false)
   const [filterCat, setFilterCat] = useState('all')
   const [captureCat, setCaptureCat] = useState('front')
   const [comparing, setComparing] = useState(false)
@@ -377,12 +380,18 @@ export default function ProgressPhotos() {
     if (!user || !online) return
     setLoading(true)
     setLoadError(null)
+    setAuthNeeded(false)
     try {
       const [st, list] = await Promise.all([fetchDriveStatus(), listProgressPhotos()])
       setDriveStatus(st)
       setDrivePhotos((list.photos || []).map(p => ({ ...p, key: 'drive:' + p.id, d: p.captureDate, drivePhoto: true })))
     } catch (e) {
-      setLoadError(e?.message || t('Could not load Google Drive progress photos'))
+      if (e?.status === 401) {
+        setAuthNeeded(true)
+        setLoadError(t('Session expired. Sign in again to access your Google Drive progress photos.'))
+      } else {
+        setLoadError(e?.message || t('Could not load Google Drive progress photos'))
+      }
     } finally {
       setLoading(false)
     }
@@ -390,7 +399,7 @@ export default function ProgressPhotos() {
 
   useEffect(() => {
     refresh()
-  }, [refresh])
+  }, [refresh, syncStatus])
 
   useEffect(() => {
     const sp = new URLSearchParams(window.location.search)
@@ -549,16 +558,23 @@ export default function ProgressPhotos() {
         </div>
       )}
 
-      {!user && (
-        <div className="card pp-drive-card">
-          <strong>{t('Sign in required')}</strong>
+      {(!user || authNeeded) && (
+        <div className="card pp-drive-card pp-warn" role="status">
+          <strong>{authNeeded ? t('Sign in again') : t('Sign in required')}</strong>
           <div className="pp-drive-note">
-            {t('Sign in to connect Google Drive. Private progress photos are never saved to the phone gallery, IndexedDB, localStorage, or app media storage.')}
+            {authNeeded
+              ? t('Your session expired. Sign in again to load your private Google Drive progress photos without losing local changes.')
+              : t('Sign in to connect Google Drive. Private progress photos are never saved to the phone gallery, IndexedDB, localStorage, or app media storage.')}
           </div>
+          {canSignIn() && (
+            <div style={{ marginTop: 10 }}>
+              <Button variant="primary" onClick={() => signInAgain()}>{t('Sign in')}</Button>
+            </div>
+          )}
         </div>
       )}
 
-      {user && online && (
+      {user && online && !authNeeded && (driveStatus !== null || !loadError) && (
         <div className="card pp-drive-card">
           <div className="pp-drive-row">
             <div>
@@ -663,7 +679,7 @@ export default function ProgressPhotos() {
         </div>
       )}
 
-      {loadError && (
+      {loadError && !authNeeded && (
         <div className="card pp-drive-card pp-warn" role="alert">
           {loadError}
           <Button variant="tinted" onClick={refresh}>{t('Retry')}</Button>

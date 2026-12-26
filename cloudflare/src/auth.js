@@ -385,13 +385,32 @@ export function authRoutes({ db, kv, secret, cfg, env = null, fetchImpl = fetch 
     if (!cfg.oidc.enabled || !cfg.oidc.only || (user && isAdmin(user, cfg))) return null;
     return json(403, { error: `sign in with ${cfg.oidc.label} instead`, code: 'oidc-only' });
   };
+  const isCrossOriginAllowed = request => {
+    const clean = String(request.headers.get('origin') || '').trim().replace(/\/+$/, '');
+    const selfOrigin = String(cfg.origin || '').trim().replace(/\/+$/, '');
+    return Boolean(clean && clean !== selfOrigin && cfg.allowedOriginSet?.has(clean));
+  };
+  // Issue an HttpOnly session cookie everywhere; additionally return a scoped Bearer session
+  // token ONLY to explicitly allowlisted cross-origin browser frontends (e.g. Vercel PWA -> Workers)
+  // so Brave Shields / third-party cookie blocking never strands standalone PWAs in a 401 loop.
+  const sessionResponse = async (request, user, ownerOverride = null) => {
+    const ownerFlag = ownerOverride !== null ? ownerOverride : await isOwner(user, db, cfg);
+    const cookies = await sessionCookie(user, secret, cfg);
+    const token = isCrossOriginAllowed(request) ? await makeSession(user, secret, cfg, 'b') : null;
+    return json(
+      200,
+      { user: publicUser(user, cfg, ownerFlag), ...(token ? { token } : {}) },
+      { 'Set-Cookie': cookies },
+    );
+  };
 
   const r = {
     'GET /api/me': async request => {
       const s = await sessionOf(request, db, secret, cfg);
       if (!s) return json(401, { error: 'not signed in' });
       const { user } = s;
-      const renew = s.bearer && s.kind !== 'c' && s.exp - Date.now() < (cfg.sessionDays * 86400000) / 2;
+      const renew = (s.bearer && s.kind !== 'c' && s.exp - Date.now() < (cfg.sessionDays * 86400000) / 2)
+        || (isCrossOriginAllowed(request) && !s.bearer);
       const ownerFlag = await isOwner(user, db, cfg);
       return json(200, {
         user: publicUser(user, cfg, ownerFlag),
@@ -487,7 +506,7 @@ export function authRoutes({ db, kv, secret, cfg, env = null, fetchImpl = fetch 
       }
       await db.batch(stmts);
       await audit(db, request, cfg, 'auth.register.ok', { user, msg: cfg.inviteOnly ? c.code : null });
-      return json(200, { user: publicUser(user, cfg, user.owner) }, { 'Set-Cookie': await sessionCookie(user, secret, cfg) });
+      return sessionResponse(request, user, user.owner);
     },
 
     'POST /api/login/options': async request => {
@@ -553,8 +572,7 @@ export function authRoutes({ db, kv, secret, cfg, env = null, fetchImpl = fetch 
         return oidcRef;
       }
       await audit(db, request, cfg, 'auth.login.ok', { user });
-      const ownerFlag = await isOwner(user, db, cfg);
-      return json(200, { user: publicUser(user, cfg, ownerFlag) }, { 'Set-Cookie': await sessionCookie(user, secret, cfg) });
+      return sessionResponse(request, user);
     },
 
     'POST /api/logout': async request => {
@@ -856,8 +874,7 @@ export function authRoutes({ db, kv, secret, cfg, env = null, fetchImpl = fetch 
         user,
         msg: [res.cred.name, droppedName && `replaced ${droppedName}`].filter(Boolean).join(', ') || null,
       });
-      const ownerFlag = await isOwner(user, db, cfg);
-      return json(200, { user: publicUser(user, cfg, ownerFlag) }, { 'Set-Cookie': await sessionCookie(user, secret, cfg) });
+      return sessionResponse(request, user);
     },
   };
 
@@ -897,8 +914,7 @@ export function authRoutes({ db, kv, secret, cfg, env = null, fetchImpl = fetch 
           await db.prepare('UPDATE users SET pw_hash = ? WHERE id = ? AND pw_hash = ?').bind(newH, resolvedNow.id, recHash).run();
         }
         await audit(db, request, cfg, 'auth.password.ok', { user: resolvedNow });
-        const ownerFlag = await isOwner(resolvedNow, db, cfg);
-        return json(200, { user: publicUser(resolvedNow, cfg, ownerFlag) }, { 'Set-Cookie': await sessionCookie(resolvedNow, secret, cfg) });
+        return sessionResponse(request, resolvedNow);
       },
 
       'POST /api/register/password': async request => {
@@ -969,7 +985,7 @@ export function authRoutes({ db, kv, secret, cfg, env = null, fetchImpl = fetch 
         }
         await db.batch(stmts);
         await audit(db, request, cfg, 'auth.register.ok', { user, msg: inv ? inv.code + ' · password' : 'password' });
-        return json(200, { user: publicUser(user, cfg, user.owner) }, { 'Set-Cookie': await sessionCookie(user, secret, cfg) });
+        return sessionResponse(request, user, user.owner);
       },
 
       'GET /api/account/password': async request => {
@@ -1139,8 +1155,7 @@ export function authRoutes({ db, kv, secret, cfg, env = null, fetchImpl = fetch 
         await backoffClear(db, 'acct:acct:' + user.id);
         await audit(db, request, cfg, 'auth.password.reset', { user });
         const updatedUser = { ...user, sv: nextSv };
-        const ownerFlag = await isOwner(updatedUser, db, cfg);
-        return json(200, { user: publicUser(updatedUser, cfg, ownerFlag) }, { 'Set-Cookie': await sessionCookie(updatedUser, secret, cfg) });
+        return sessionResponse(request, updatedUser);
       },
     });
   }

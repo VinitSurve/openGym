@@ -122,4 +122,22 @@ describe('Private Progress Photos gallery (Google Drive)', () => {
     act(() => btn('Confirm').click())
     expect(useUI.getState().sheets.at(-1).kind).toBe('viewer')
   })
+
+  it('shows a Sign in prompt instead of Connect Google Drive when the session returns 401', async () => {
+    globalThis.fetch = vi.fn(async () => new Response(JSON.stringify({ error: 'not signed in' }), { status: 401 }))
+    useStore.setState({
+      S: { ...structuredClone(DEF), workouts: [] },
+      user: { id: 'u1', name: 'Athlete' },
+      config: { password_login: true, allow_guest: true },
+      ready: true,
+    })
+    host = document.createElement('div')
+    document.body.appendChild(host)
+    root = createRoot(host)
+    await act(async () => { root.render(<MemoryRouter><ProgressPhotos /></MemoryRouter>) })
+    await flush()
+    expect(host.textContent).toContain('Sign in again')
+    expect(btn('Connect Google Drive')).toBeUndefined()
+    expect(btn('Sign in')).toBeTruthy()
+  })
 })

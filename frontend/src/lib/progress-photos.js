@@ -2,10 +2,12 @@
 // Strict privacy: never persists captured blobs or previews to IndexedDB, localStorage, filesystem, or Cache Storage.
 import { useEffect, useState } from 'react';
 import { useMediaUrl } from '../components/CustomMedia.jsx';
+import { webAuthHeaders, clearWebSessionToken } from './web-session.js';
 import { configuredApiBase } from './app-base.js';
 
 const apiUrl = path => configuredApiBase() + path;
 const fetchCreds = () => (configuredApiBase() ? 'include' : 'same-origin');
+const authHdrs = () => (typeof webAuthHeaders === 'function' ? webAuthHeaders() : {});
 
 export const PROGRESS_CATEGORIES = [
   { id: 'front', label: 'Front' },
@@ -32,13 +34,18 @@ export function newIdempotencyKey() {
 }
 
 async function apiJson(url, opts = {}) {
+  const hdrs = { ...authHdrs(), ...(opts.headers || {}) };
   const res = await fetch(apiUrl(url), {
     credentials: fetchCreds(),
     cache: 'no-store',
     ...opts,
+    ...(Object.keys(hdrs).length ? { headers: hdrs } : {}),
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
+    if (res.status === 401 && hdrs.Authorization && data?.error === 'not signed in') {
+      clearWebSessionToken?.();
+    }
     throw new ProgressPhotoError(
       res.status,
       data.code || 'request-failed',
@@ -119,6 +126,8 @@ export function uploadProgressPhoto({
     const xhr = new XMLHttpRequest();
     xhr.open('POST', apiUrl('/api/progress-photos'), true);
     xhr.withCredentials = true;
+    const ah = authHdrs();
+    for (const [k, v] of Object.entries(ah)) xhr.setRequestHeader(k, v);
     xhr.setRequestHeader('Content-Type', blob.type || 'image/jpeg');
     xhr.setRequestHeader('X-Capture-Category', String(category || 'front'));
     xhr.setRequestHeader('X-Capture-Date', String(captureDate));
@@ -179,9 +188,11 @@ export function useProgressPhotoSrc(photo) {
     let objUrl = null;
     setState({ url: null, status: 'loading' });
 
+    const ah = authHdrs();
     fetch(apiUrl(`/api/progress-photos/${encodeURIComponent(photo.id)}/content`), {
       credentials: fetchCreds(),
       cache: 'no-store',
+      ...(Object.keys(ah).length ? { headers: ah } : {}),
       signal: ac.signal,
     })
       .then(async res => {

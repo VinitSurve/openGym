@@ -1311,4 +1311,84 @@ describe('Cloudflare Worker integration & security', () => {
       globalThis.fetch = prevFetch;
     }
   });
+
+  it('issues scoped Bearer fallback token only for allowlisted cross-origin browsers and revokes on logout/all', async () => {
+    const VERCEL_ORIGIN = 'https://opengym-git-cloudflare-native-migration-vinitsurves-projects.vercel.app';
+    const env = makeEnv({ ALLOWED_ORIGINS: VERCEL_ORIGIN });
+
+    // Same-origin register must NOT expose a Bearer token in JSON (keeps HttpOnly cookie-only)
+    const sameReg = await call(env, 'POST', '/api/register/password', {
+      body: { name: 'SameOriginOwner', password: 'strong-password-123' },
+    });
+    assert.equal(sameReg.status, 200);
+    const sameBody = await sameReg.json();
+    assert.equal(sameBody.token, undefined);
+
+    // Unallowlisted cross-origin login is refused by CSRF; GET /api/me omits token
+    const evilLogin = await call(env, 'POST', '/api/login/password', {
+      headers: { Origin: 'https://evil.example', 'Sec-Fetch-Site': 'cross-site' },
+      body: { name: 'SameOriginOwner', password: 'strong-password-123' },
+    });
+    assert.equal(evilLogin.status, 403);
+    const sameCookie = cookieFrom(sameReg);
+    const evilMe = await call(env, 'GET', '/api/me', {
+      cookie: sameCookie,
+      headers: { Origin: 'https://evil.example', 'Sec-Fetch-Site': 'cross-site' },
+    });
+    assert.equal(evilMe.status, 200);
+    assert.equal((await evilMe.json()).token, undefined);
+
+    // Allowlisted Vercel origin receives BOTH SameSite=None cookie AND Bearer fallback token
+    const vcLogin = await call(env, 'POST', '/api/login/password', {
+      headers: { Origin: VERCEL_ORIGIN, 'Sec-Fetch-Site': 'cross-site' },
+      body: { name: 'SameOriginOwner', password: 'strong-password-123' },
+    });
+    assert.equal(vcLogin.status, 200);
+    const vcBody = await vcLogin.json();
+    assert.equal(typeof vcBody.token, 'string');
+    assert.ok(vcBody.token.length > 20);
+
+    // Simulate Brave Shields blocking third-party cookies: requests carry Bearer token ONLY (no Cookie)
+    const cfgRes = await call(env, 'GET', '/api/config', {
+      bearer: vcBody.token,
+      headers: { Origin: VERCEL_ORIGIN, 'Sec-Fetch-Site': 'cross-site' },
+    });
+    assert.equal(cfgRes.status, 200);
+    assert.equal((await cfgRes.json()).signed_in, true);
+
+    const meRes = await call(env, 'GET', '/api/me', {
+      bearer: vcBody.token,
+      headers: { Origin: VERCEL_ORIGIN, 'Sec-Fetch-Site': 'cross-site' },
+    });
+    assert.equal(meRes.status, 200);
+    assert.equal((await meRes.json()).user.id, sameBody.user.id);
+
+    const driveRes = await call(env, 'GET', '/api/progress-photos/drive/status', {
+      bearer: vcBody.token,
+      headers: { Origin: VERCEL_ORIGIN, 'Sec-Fetch-Site': 'cross-site' },
+    });
+    assert.equal(driveRes.status, 200);
+
+    // Existing cookie session hitting /api/me from allowlisted origin bridges to a Bearer token
+    const meBridge = await call(env, 'GET', '/api/me', {
+      cookie: sameCookie,
+      headers: { Origin: VERCEL_ORIGIN, 'Sec-Fetch-Site': 'cross-site' },
+    });
+    assert.equal(meBridge.status, 200);
+    assert.equal(typeof (await meBridge.json()).token, 'string');
+
+    // /api/logout/all increments sv and invalidates Bearer tokens immediately
+    const outAll = await call(env, 'POST', '/api/logout/all', {
+      bearer: vcBody.token,
+      headers: { Origin: VERCEL_ORIGIN, 'Sec-Fetch-Site': 'cross-site' },
+      body: {},
+    });
+    assert.equal(outAll.status, 200);
+
+    const meAfter = await call(env, 'GET', '/api/me', {
+      bearer: vcBody.token,
+      headers: { Origin: VERCEL_ORIGIN, 'Sec-Fetch-Site': 'cross-site' },
+    });
+    assert.equal(meAfter.status, 401);
+  });
 });
