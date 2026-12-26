@@ -11,6 +11,7 @@
   "assets": {
     "directory": "../dist",
     "binding": "ASSETS",
+    "html_handling": "none",
     "not_found_handling": "single-page-application",
     "run_worker_first": ["/api/*", "/.well-known/*"]
   },
@@ -33,6 +34,8 @@
   },
   "vars": {
     "RP_NAME": "openGym",
+    "RP_ID": "opengym.survevinit56.workers.dev",
+    "ORIGIN": "https://opengym.survevinit56.workers.dev",
     "FIRST_USER_ADMIN": "1",
     "ALLOW_GUEST": "1",
     "INVITE_ONLY": "0",
@@ -49,6 +52,7 @@
     "MEDIA_UPLOADS_PER_HOUR": "600",
     "TRAINERS": "1",
     "LIBRARY": "1",
+    "SHARE_VIDEO_MAX_MB": "24",
     "INTEGRATIONS": "webhook",
     "AUDIT_LOG": "1",
     "AUDIT_MAX": "5000",
