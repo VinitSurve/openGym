@@ -392,6 +392,37 @@ export default function ProgressPhotos() {
     refresh()
   }, [refresh])
 
+  useEffect(() => {
+    const sp = new URLSearchParams(window.location.search)
+    const driveEvt = sp.get('drive')
+    if (!driveEvt) return
+    if (driveEvt === 'connected') toast(t('Google Drive connected'))
+    else if (driveEvt === 'error') {
+      const reason = sp.get('reason') || 'oauth-error'
+      toast(t('Google Drive connection failed: {0}', reason))
+    }
+    try {
+      const clean = new URL(window.location.href)
+      clean.searchParams.delete('drive')
+      clean.searchParams.delete('reason')
+      window.history.replaceState({}, '', clean.pathname + clean.search + clean.hash)
+    } catch { /* ignore */ }
+  }, [toast])
+
+  useEffect(() => {
+    try {
+      const u = new URL(window.location.href)
+      const driveParam = u.searchParams.get('drive')
+      if (!driveParam) return
+      const reason = u.searchParams.get('reason')
+      if (driveParam === 'connected') toast(t('Google Drive connected'))
+      else if (driveParam === 'error') toast(t('Google Drive connection failed') + (reason ? `: ${reason}` : ''))
+      u.searchParams.delete('drive')
+      u.searchParams.delete('reason')
+      window.history.replaceState(null, '', u.pathname + u.search + u.hash)
+    } catch { /* ignore */ }
+  }, [toast])
+
   const allPhotos = useMemo(() => {
     if (filterCat === 'all') return drivePhotos
     return drivePhotos.filter(p => p.category === filterCat)

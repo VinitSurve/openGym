@@ -287,7 +287,8 @@ def main():
                     driveStatus,
                     driveListCount: Array.isArray(driveList.photos) ? driveList.photos.length : -1,
                     connectStatus: connectRes.status,
-                    connectCode: connectJson.code,
+                    connectCode: connectJson.code || null,
+                    connectAuthUrl: connectJson.authUrl || null,
                     hasProgressLocalKey: Object.keys(localStorage).some(k => k.toLowerCase().includes('progress')),
                     idbBlobsCount,
                     progressCached,
@@ -298,9 +299,18 @@ def main():
         assert pp_audit["hasAddPhotos"] is False, f"Unexpected Add photos button: {pp_audit}"
         assert pp_audit["hasTakePhoto"] is True and pp_audit["hasCategories"] is True, f"Missing camera/category UI: {pp_audit}"
         assert pp_audit["driveListCount"] == 0 and pp_audit["driveStatus"]["scope"] == "https://www.googleapis.com/auth/drive.file"
+        if pp_audit["driveStatus"]["configured"]:
+            assert pp_audit["connectStatus"] == 200 and pp_audit["connectAuthUrl"], f"Expected 200 + authUrl when Drive configured: {pp_audit}"
+            auth_q = urllib.parse.parse_qs(urllib.parse.urlparse(pp_audit["connectAuthUrl"]).query)
+            assert pp_audit["connectAuthUrl"].startswith("https://accounts.google.com/o/oauth2/v2/auth")
+            assert auth_q.get("scope") == ["https://www.googleapis.com/auth/drive.file"]
+            assert auth_q.get("redirect_uri") == [f"{base}/api/progress-photos/drive/callback"]
+            assert auth_q.get("code_challenge_method") == ["S256"]
+        else:
+            assert pp_audit["connectStatus"] == 503 and pp_audit["connectCode"] == "drive-not-configured"
         assert pp_audit["hasProgressLocalKey"] is False and pp_audit["progressCached"] is False
         assert pp_audit["idbBlobsCount"] == 0, f"Unexpected blobs persisted in IndexedDB opengym-media: {pp_audit}"
-        print(f"[PASS] Private Progress Photos UI & zero-local-storage privacy verified: configured={pp_audit['driveStatus']['configured']}, connect={pp_audit['connectStatus']}/{pp_audit['connectCode']}", flush=True)
+        print(f"[PASS] Private Progress Photos UI & zero-local-storage privacy verified: configured={pp_audit['driveStatus']['configured']}, connect={pp_audit['connectStatus']}", flush=True)
 
         # Ensure Settings/History routes load cleanly before offline test so lazy chunks are cached if visited
         page.goto(f"{base}/#/history", wait_until="domcontentloaded")
