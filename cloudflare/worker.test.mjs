@@ -133,6 +133,21 @@ function makeEnv(overrides = {}) {
           headers: { 'content-type': 'text/html' },
         });
       }
+      if (u.pathname === '/demo/index.html') {
+        return new Response('<!doctype html><title>openGym Demo</title>', {
+          status: 200,
+          headers: { 'content-type': 'text/html' },
+        });
+      }
+      if (u.pathname === '/routines/index.html') {
+        return new Response('<!doctype html><title>openGym Routines</title>', {
+          status: 200,
+          headers: { 'content-type': 'text/html' },
+        });
+      }
+      if (u.pathname === '/site.html' || u.pathname === '/docs.html' || u.pathname === '/.well-known/apple-app-site-association') {
+        return new Response('static:' + u.pathname, { status: 200 });
+      }
       return new Response('asset:' + u.pathname, { status: 200 });
     },
   };
@@ -209,6 +224,23 @@ describe('Cloudflare Worker integration & security', () => {
     const htmlRes = await call(env, 'GET', '/');
     assert.equal(htmlRes.status, 200);
     assert.match(await htmlRes.text(), /openGym/);
+
+    // Restored parity routes: /demo/, /routines/, /site -> /site.html, /docs.html, and static .well-known
+    const demoRes = await call(env, 'GET', '/demo/');
+    assert.equal(demoRes.status, 200);
+    assert.match(await demoRes.text(), /openGym Demo/);
+
+    const routinesRes = await call(env, 'GET', '/routines/');
+    assert.equal(routinesRes.status, 200);
+    assert.match(await routinesRes.text(), /openGym Routines/);
+
+    const siteRedirect = await call(env, 'GET', '/site/');
+    assert.equal(siteRedirect.status, 302);
+    assert.equal(siteRedirect.headers.get('location'), `${ORIGIN}/site.html`);
+
+    const aasa = await call(env, 'GET', '/.well-known/apple-app-site-association');
+    assert.equal(aasa.status, 200);
+    assert.match(await aasa.text(), /apple-app-site-association/);
   });
 
   it('registers first user as admin/owner with PBKDF2-SHA256, second as member, and verifies RBAC & revocation', async () => {

@@ -144,7 +144,14 @@ async function handleApi(request, env, ctx) {
   };
 
   const handler = routes[key];
-  if (!handler) return json(404, { error: 'not found' });
+  if (!handler) {
+    // Allow static .well-known files (e.g., apple-app-site-association, assetlinks.json)
+    // when not overridden by an MCP OAuth metadata route.
+    if (url.pathname.startsWith('/.well-known/') && (request.method === 'GET' || request.method === 'HEAD') && env.ASSETS) {
+      return env.ASSETS.fetch(request);
+    }
+    return json(404, { error: 'not found' });
+  }
 
   if (OIDC_ONLY_SIGNUPS.has(key) && cfg.oidc.enabled && cfg.oidc.only) {
     return json(403, { error: `sign in with ${cfg.oidc.label} instead`, code: 'oidc-only' });
@@ -189,6 +196,23 @@ async function cleanupExpiredRows(db, now = Date.now()) {
   ]);
 }
 
+async function fetchStaticAsset(request, env) {
+  const url = new URL(request.url);
+  const path = url.pathname;
+  if ((request.method === 'GET' || request.method === 'HEAD') && (path === '/site' || path === '/site/')) {
+    return Response.redirect(url.origin + '/site.html' + url.search, 302);
+  }
+  if ((request.method === 'GET' || request.method === 'HEAD') && path !== '/') {
+    const lastSeg = path.split('/').pop() || '';
+    if (!lastSeg.includes('.')) {
+      const idxUrl = new URL(path.replace(/\/+$/, '') + '/index.html', url.origin);
+      const hit = await env.ASSETS.fetch(new Request(idxUrl.toString(), request));
+      if (hit.status !== 404) return hit;
+    }
+  }
+  return env.ASSETS.fetch(request);
+}
+
 export default {
   async fetch(request, env, ctx) {
     if (request.method === 'OPTIONS') return handleOptions(request);
@@ -197,7 +221,7 @@ export default {
       const res = await handleApi(request, env, ctx);
       return withCors(request, res);
     }
-    return env.ASSETS.fetch(request);
+    return fetchStaticAsset(request, env);
   },
 
   async scheduled(event, env, ctx) {
