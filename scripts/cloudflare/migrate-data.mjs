@@ -18,11 +18,11 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { reminderOf as checkinReminderOf } from '../../api/checkin-reminder.js';
 import { wrappedSummary } from '../../api/wrapped.js';
+import { referencedHashes } from '../../api/media.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const WRANGLER_CFG = path.join(ROOT, 'cloudflare/wrangler.jsonc');
 const CF_DIR = path.join(ROOT, 'cloudflare');
-const DB_NAME = 'opengym-db';
 const KV_BINDING = 'MEDIA_KV';
 // D1 rejects individual SQL literal statements larger than 100 KB (`SQLITE_TOOBIG`), so
 // SQL-file imports chunk states above 60 KB cleanly while runtime reads join any chunk size.
@@ -48,6 +48,8 @@ function parseArgs(argv) {
     remote: false,
     dryRun: false,
     backupDir: '',
+    envName: '',
+    dbName: '',
     includeAudit: true,
     includeSecret: false,
     verifyKvSample: 25,
@@ -59,10 +61,13 @@ function parseArgs(argv) {
     else if (a === '--local') opts.remote = false;
     else if (a === '--dry-run') opts.dryRun = true;
     else if (a === '--backup-dir' && argv[i + 1]) opts.backupDir = path.resolve(argv[++i]);
+    else if (a === '--env' && argv[i + 1]) opts.envName = argv[++i];
+    else if (a === '--db' && argv[i + 1]) opts.dbName = argv[++i];
     else if (a === '--no-audit') opts.includeAudit = false;
     else if (a === '--include-server-secret') opts.includeSecret = true;
     else if (a === '--verify-kv-all') opts.verifyKvSample = Infinity;
   }
+  opts.dbName ||= opts.envName === 'staging' ? 'opengym-staging-db' : 'opengym-db';
   return opts;
 }
 
@@ -82,15 +87,17 @@ function backupSourceDir(sourceDir, backupDir) {
   return backupDir;
 }
 
-function d1Exec(argsList) {
-  return execFileSync('npx', ['wrangler', 'd1', 'execute', DB_NAME, ...argsList, '-c', WRANGLER_CFG], {
+function d1Exec(dbName, envName, argsList) {
+  const envArgs = envName ? ['--env', envName] : ['--env='];
+  return execFileSync('npx', ['wrangler', 'd1', 'execute', dbName, ...envArgs, ...argsList, '-c', WRANGLER_CFG], {
     cwd: CF_DIR,
     encoding: 'utf8',
   });
 }
 
-function kvPutFile(key, filePath, meta, isRemote) {
+function kvPutFile(key, filePath, meta, isRemote, envName) {
   const target = isRemote ? ['--remote'] : ['--local'];
+  const envArgs = envName ? ['--env', envName] : ['--env='];
   execFileSync(
     'npx',
     [
@@ -98,27 +105,29 @@ function kvPutFile(key, filePath, meta, isRemote) {
       '--path', filePath,
       '--binding', KV_BINDING,
       '--metadata', JSON.stringify(meta),
-      '--env=', ...target, '-c', WRANGLER_CFG,
+      ...envArgs, ...target, '-c', WRANGLER_CFG,
     ],
     { cwd: CF_DIR, stdio: 'pipe' },
   );
 }
 
-function kvDeleteKey(key, isRemote) {
+function kvDeleteKey(key, isRemote, envName) {
   const target = isRemote ? ['--remote'] : ['--local'];
+  const envArgs = envName ? ['--env', envName] : ['--env='];
   execFileSync(
     'npx',
-    ['wrangler', 'kv', 'key', 'delete', key, '--binding', KV_BINDING, '--env=', ...target, '-c', WRANGLER_CFG],
+    ['wrangler', 'kv', 'key', 'delete', key, '--binding', KV_BINDING, ...envArgs, ...target, '-c', WRANGLER_CFG],
     { cwd: CF_DIR, stdio: 'pipe' },
   );
 }
 
-function kvKeyExists(key, isRemote) {
+function kvKeyExists(key, isRemote, envName) {
   const target = isRemote ? ['--remote'] : ['--local'];
+  const envArgs = envName ? ['--env', envName] : ['--env='];
   try {
     const out = execFileSync(
       'npx',
-      ['wrangler', 'kv', 'key', 'get', key, '--binding', KV_BINDING, '--text', '--env=', ...target, '-c', WRANGLER_CFG],
+      ['wrangler', 'kv', 'key', 'get', key, '--binding', KV_BINDING, '--text', ...envArgs, ...target, '-c', WRANGLER_CFG],
       { cwd: CF_DIR, stdio: ['ignore', 'pipe', 'pipe'] },
     );
     return out != null;
@@ -296,6 +305,8 @@ export function buildMigrationPlan(sourceDir, { includeAudit = true, includeSecr
   }
 
   // 3. Per-user state files (`state-<uid>.json`)
+  const domainSummary = { workouts: 0, routines: 0, referencedMedia: 0, missingSourceMedia: 0 };
+  const stateRefsByUser = new Map();
   for (const file of fs.readdirSync(sourceDir)) {
     const m = /^state-(.+)\.json$/.exec(file);
     if (!m) continue;
@@ -303,6 +314,11 @@ export function buildMigrationPlan(sourceDir, { includeAudit = true, includeSecr
     if (!validUids.has(uid)) { warnings.push(`Skipped orphan state file ${file}`); continue; }
     const raw = fs.readFileSync(path.join(sourceDir, file), 'utf8');
     const st = JSON.parse(raw);
+    domainSummary.workouts += Array.isArray(st.workouts) ? st.workouts.length : 0;
+    domainSummary.routines += Array.isArray(st.routines) ? st.routines.length : 0;
+    const refs = referencedHashes(st);
+    domainSummary.referencedMedia += refs.size;
+    stateRefsByUser.set(uid, refs);
     const serialized = JSON.stringify(st);
     const bytes = Buffer.byteLength(serialized, 'utf8');
     const chunked = serialized.length > CHUNK_SIZE ? 1 : 0;
@@ -363,6 +379,21 @@ export function buildMigrationPlan(sourceDir, { includeAudit = true, includeSecr
         ].join(',')});`;
         mediaQueue.push({ kind: 'user', uid, hash, ext, mime, size: stat.size, kvKey, filePath: fullPath, sql });
         expected.media_objects++;
+      }
+    }
+  }
+  const uploadedByUser = new Map();
+  for (const m of mediaQueue) {
+    if (m.kind !== 'user') continue;
+    if (!uploadedByUser.has(m.uid)) uploadedByUser.set(m.uid, new Set());
+    uploadedByUser.get(m.uid).add(m.hash);
+  }
+  for (const [uid, refs] of stateRefsByUser.entries()) {
+    const have = uploadedByUser.get(uid) || new Set();
+    for (const h of refs) {
+      if (!have.has(h)) {
+        domainSummary.missingSourceMedia++;
+        warnings.push(`Referenced media hash ${h.slice(0, 12)}… for user ${uid} has no local file in uploads/`);
       }
     }
   }
@@ -611,12 +642,12 @@ export function buildMigrationPlan(sourceDir, { includeAudit = true, includeSecr
     }
   }
 
-  return { statements, mediaQueue, expected, warnings };
+  return { statements, mediaQueue, expected, domainSummary, warnings };
 }
 
-function queryD1Json(sql, isRemote) {
+function queryD1Json(dbName, envName, sql, isRemote) {
   const target = isRemote ? '--remote' : '--local';
-  const out = d1Exec([target, '--env=', '--command', sql, '--json']);
+  const out = d1Exec(dbName, envName, [target, '--command', sql, '--json']);
   return JSON.parse(out)?.[0]?.results || [];
 }
 
@@ -669,39 +700,39 @@ async function main() {
   }
 
   const target = opts.remote ? '--remote' : '--local';
-  console.log(`[3/4] Importing ${sqlFiles.length} SQL batch(es) into D1 (${target})...`);
+  console.log(`[3/4] Importing ${sqlFiles.length} SQL batch(es) into ${opts.dbName} (${target})...`);
   for (let i = 0; i < sqlFiles.length; i++) {
-    d1Exec([target, '--env=', '--file', sqlFiles[i], '--yes']);
+    d1Exec(opts.dbName, opts.envName, [target, '--file', sqlFiles[i], '--yes']);
   }
 
   console.log(`[3b/4] Uploading ${plan.mediaQueue.length} media object(s) to KV (${target}) with orphan rollback...`);
   for (const m of plan.mediaQueue) {
-    kvPutFile(m.kvKey, m.filePath, { mime: m.mime, ext: m.ext, size: m.size }, opts.remote);
+    kvPutFile(m.kvKey, m.filePath, { mime: m.mime, ext: m.ext, size: m.size }, opts.remote, opts.envName);
     try {
       const mSqlFile = path.join(workDir, `media_${m.hash.slice(0, 12)}.sql`);
       fs.writeFileSync(mSqlFile, m.sql + '\n', 'utf8');
-      d1Exec([target, '--env=', '--file', mSqlFile, '--yes']);
+      d1Exec(opts.dbName, opts.envName, [target, '--file', mSqlFile, '--yes']);
     } catch (err) {
       console.error(`D1 metadata write failed for ${m.kvKey}; rolling back KV object...`);
-      try { kvDeleteKey(m.kvKey, opts.remote); } catch { /* best-effort rollback */ }
+      try { kvDeleteKey(m.kvKey, opts.remote, opts.envName); } catch { /* best-effort rollback */ }
       throw err;
     }
   }
 
   console.log('[4/4] Verifying destination D1 counts, foreign keys, and KV objects...');
-  const fkRows = queryD1Json('PRAGMA foreign_key_check;', opts.remote);
+  const fkRows = queryD1Json(opts.dbName, opts.envName, 'PRAGMA foreign_key_check;', opts.remote);
   if (fkRows.length > 0) {
     console.error('Foreign key violations detected:', fkRows);
     process.exit(1);
   }
 
   const tableNames = Object.keys(plan.expected);
-  const countSql = tableNames.map((t) => `SELECT '${t}' AS tbl, COUNT(*) AS c FROM ${t}`).join(' UNION ALL ') + ';';
-  const countRows = queryD1Json(countSql, opts.remote);
-  const counts = Object.fromEntries(countRows.map((r) => [r.tbl, Number(r.c ?? 0)]));
+  const countSql = `SELECT ${tableNames.map((t) => `(SELECT COUNT(*) FROM ${t}) AS ${t}`).join(', ')};`;
+  const countRows = queryD1Json(opts.dbName, opts.envName, countSql, opts.remote);
+  const counts = countRows?.[0] || {};
   let mismatches = 0;
   for (const [table, exp] of Object.entries(plan.expected)) {
-    const actual = counts[table] ?? 0;
+    const actual = Number(counts[table] ?? 0);
     const ok = actual >= exp;
     if (!ok) mismatches++;
     console.log(`  ${table}: actual=${actual}, expected>=${exp} ${ok ? 'OK' : 'MISMATCH'}`);
@@ -710,19 +741,32 @@ async function main() {
   const kvCheckList = plan.mediaQueue.slice(0, opts.verifyKvSample);
   let kvMissing = 0;
   for (const m of kvCheckList) {
-    if (!kvKeyExists(m.kvKey, opts.remote)) {
+    if (!kvKeyExists(m.kvKey, opts.remote, opts.envName)) {
       kvMissing++;
       console.error(`  KV missing: ${m.kvKey}`);
     }
   }
   console.log(`Verified ${kvCheckList.length}/${plan.mediaQueue.length} KV objects (missing: ${kvMissing}).`);
 
+  const reconciliation = {
+    completedAt: new Date().toISOString(),
+    target: { dbName: opts.dbName, env: opts.envName || 'production', remote: opts.remote },
+    domainSummary: plan.domainSummary,
+    expectedCounts: plan.expected,
+    actualCounts: counts,
+    foreignKeyViolations: fkRows.length,
+    kvChecked: kvCheckList.length,
+    kvMissing,
+    warningsCount: plan.warnings.length,
+  };
+  fs.writeFileSync(path.join(backupDir, 'reconciliation-report.json'), JSON.stringify(reconciliation, null, 2) + '\n', 'utf8');
+
   fs.rmSync(workDir, { recursive: true, force: true });
   if (mismatches > 0 || kvMissing > 0) {
     console.error(`Migration verification failed: mismatches=${mismatches}, kvMissing=${kvMissing}`);
     process.exit(1);
   }
-  console.log(`Migration complete and verified. Backup retained at: ${backupDir}`);
+  console.log(`Migration complete and verified. Backup + reconciliation report retained at: ${backupDir}`);
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

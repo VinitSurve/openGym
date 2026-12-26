@@ -1,5 +1,8 @@
 # Data Migration Guide (Self-Hosted `DATA_DIR` -> Cloudflare D1 & KV)
 
+> [!IMPORTANT]
+> **Production Data Status:** No real self-hosted `DATA_DIR` was present on the build workstation during this migration, so **real production user data has NOT yet been migrated** to remote `opengym-db` / `MEDIA_KV`. All migration, chunking, FK, media-reference, and reconciliation checks were verified using synthetic fixture data on local D1/KV. Running `migrate-data.mjs` from the host holding your production `DATA_DIR` is an explicit prerequisite before decommissioning that host.
+
 This document covers migrating existing self-hosted openGym persistent data (`DATA_DIR`) to Cloudflare D1 and Workers KV without data loss or mutation of the original source directory.
 
 ## 1. Source Data Inventory

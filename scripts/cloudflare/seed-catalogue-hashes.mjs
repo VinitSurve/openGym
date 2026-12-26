@@ -16,7 +16,6 @@ import { fileURLToPath } from 'node:url';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const HASH_FILE = path.join(ROOT, 'api/library/catalogue-hashes.json');
 const WRANGLER_CFG = path.join(ROOT, 'cloudflare/wrangler.jsonc');
-const DB_NAME = 'opengym-db';
 const HASH_RE = /^[a-f0-9]{64}$/;
 const ROWS_PER_INSERT = 250;
 const INSERTS_PER_FILE = 12; // ~3,000 hashes (~210 KB) per wrangler --file batch
@@ -30,6 +29,9 @@ const argVal = (flag) => {
   const i = arr.indexOf(flag);
   return i >= 0 && i + 1 < arr.length ? arr[i + 1] : null;
 };
+const envName = argVal('--env') || '';
+const envArgs = envName ? ['--env', envName] : ['--env='];
+const DB_NAME = argVal('--db') || (envName === 'staging' ? 'opengym-staging-db' : 'opengym-db');
 
 const raw = JSON.parse(fs.readFileSync(HASH_FILE, 'utf8'));
 const hashes = Array.isArray(raw?.hashes) ? raw.hashes : [];
@@ -64,17 +66,17 @@ if (!isDryRun) {
   const cfDir = path.join(ROOT, 'cloudflare');
   for (let i = 0; i < batchFiles.length; i++) {
     const f = batchFiles[i];
-    console.log(`[${i + 1}/${batchFiles.length}] Executing ${path.basename(f)} on ${DB_NAME} (${targetFlag})...`);
+    console.log(`[${i + 1}/${batchFiles.length}] Executing ${path.basename(f)} on ${DB_NAME} (${targetFlag}${envName ? ' env=' + envName : ''})...`);
     execFileSync(
       'npx',
-      ['wrangler', 'd1', 'execute', DB_NAME, targetFlag, '--env=', '--file', f, '-c', WRANGLER_CFG, '--yes'],
+      ['wrangler', 'd1', 'execute', DB_NAME, targetFlag, ...envArgs, '--file', f, '-c', WRANGLER_CFG, '--yes'],
       { cwd: cfDir, stdio: 'inherit' },
     );
   }
   const verifyOut = execFileSync(
     'npx',
     [
-      'wrangler', 'd1', 'execute', DB_NAME, targetFlag, '--env=',
+      'wrangler', 'd1', 'execute', DB_NAME, targetFlag, ...envArgs,
       '--command', 'SELECT COUNT(*) AS count FROM catalogue_blocklist;',
       '--json', '-c', WRANGLER_CFG,
     ],
