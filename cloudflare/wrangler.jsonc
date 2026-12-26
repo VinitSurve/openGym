@@ -88,7 +88,7 @@
         "RP_NAME": "openGym (Staging)",
         "RP_ID": "opengym-staging.survevinit56.workers.dev",
         "ORIGIN": "https://opengym-staging.survevinit56.workers.dev",
-        "ALLOWED_ORIGINS": "",
+        "ALLOWED_ORIGINS": "https://opengym-git-cloudflare-native-migration-vinitsurves-projects.vercel.app",
         "FIRST_USER_ADMIN": "1",
         "ALLOW_GUEST": "1",
         "INVITE_ONLY": "0",
