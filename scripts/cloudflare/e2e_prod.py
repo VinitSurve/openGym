@@ -10,6 +10,7 @@ import hashlib
 import json
 import sys
 import time
+import urllib.parse
 import urllib.request
 import urllib.error
 from playwright.sync_api import sync_playwright
@@ -70,14 +71,42 @@ def main():
     assert st_csrf == 403, f"CSRF cross-origin expected 403, got {st_csrf}: {csrf_raw}"
     print("[PASS] Unauthenticated 401s & cross-origin CSRF 403 verified")
 
-    # Static assets, headers & licensed 180px media check
-    st_m, m_hdrs, m_raw = http_req(f"{base}/manifest.json")
+    # Static assets, headers, parity routes (/demo, /routines, website pages, .well-known) & 180px media
+    st_m, _, m_raw = http_req(f"{base}/manifest.json")
     assert st_m == 200 and json.loads(m_raw).get("display") == "standalone"
     st_img, _, _ = http_req(f"{base}/icon-180.png")
     assert st_img == 200
     st_media, _, _ = http_req(f"{base}/exercise-media/still/0001.webp")
     assert st_media == 200, f"expected 180px still 0001.webp 200, got {st_media}"
-    print("[PASS] Manifest, icons, and 180px exercise media served via Workers Static Assets")
+
+    for parity_path in [
+        "/site.html", "/docs.html", "/api.html", "/brand.html", "/privacy.html",
+        "/img/home-v2-480.webp", "/demo/", "/demo/index.html", "/demo/sw.js",
+        "/routines/", "/routines/index.json", "/.well-known/apple-app-site-association",
+    ]:
+        p_st, _, _ = http_req(f"{base}{parity_path}")
+        assert p_st == 200, f"Parity route {parity_path} expected 200, got {p_st}"
+
+    # Verify demo framing policy (SAMEORIGIN allowed for /site.html #demo iframe)
+    demo_hdr_st, demo_hdrs, _ = http_req(f"{base}/demo/")
+    assert demo_hdr_st == 200
+    xfo = next((v for k, v in demo_hdrs.items() if k.lower() == "x-frame-options"), "")
+    assert "SAMEORIGIN" in xfo.upper(), f"/demo/ expected X-Frame-Options: SAMEORIGIN, got {xfo}"
+
+    # Verify WebAuthn passkey registration/login challenge & VAPID public push key generation
+    st_pk, _, pk_raw = http_req(
+        f"{base}/api/register/options",
+        method="POST",
+        headers={"Origin": base, "Content-Type": "application/json"},
+        body=json.dumps({"name": f"pk_probe_{int(time.time())}"}).encode(),
+    )
+    assert st_pk == 200, f"/api/register/options expected 200, got {st_pk}: {pk_raw}"
+    pk_opts = json.loads(pk_raw)
+    assert pk_opts.get("options", {}).get("rp", {}).get("id") == urllib.parse.urlparse(base).hostname, f"RP ID mismatch: {pk_opts}"
+
+    st_vapid, _, vapid_raw = http_req(f"{base}/api/push/public-key")
+    assert st_vapid == 200 and len(json.loads(vapid_raw).get("key", "")) > 20, f"push public-key failed: {vapid_raw}"
+    print("[PASS] Manifest, icons, 180px media, /demo, /routines, website pages, WebAuthn RP_ID, and VAPID push key verified", flush=True)
 
     # 2. Full Playwright Chromium UI, Auth, D1/KV Sync, Service Worker & Offline E2E
     console_errors = []

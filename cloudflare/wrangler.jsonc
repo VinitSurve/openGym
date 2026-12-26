@@ -47,6 +47,7 @@
     "crons": ["* * * * *"]
   },
   "vars": {
+    "ENVIRONMENT": "production",
     "RP_NAME": "openGym",
     "RP_ID": "opengym.survevinit56.workers.dev",
     "ORIGIN": "https://opengym.survevinit56.workers.dev",
@@ -75,11 +76,75 @@
     "SESSION_DAYS": "90"
   },
   "env": {
-    "dev": {
+    "staging": {
+      "name": "opengym-staging",
+      "d1_databases": [
+        {
+          "binding": "DB",
+          "database_name": "opengym-staging-db",
+          "database_id": "ad54d34e-bf10-44c6-8314-891960869773",
+          "migrations_dir": "migrations"
+        }
+      ],
+      "kv_namespaces": [
+        {
+          "binding": "MEDIA_KV",
+          "id": "5d2f33e2121a4278a473ef2210f0dedc"
+        }
+      ],
       "vars": {
+        "ENVIRONMENT": "staging",
+        "RP_NAME": "openGym (Staging)",
+        "RP_ID": "opengym-staging.survevinit56.workers.dev",
+        "ORIGIN": "https://opengym-staging.survevinit56.workers.dev",
+        "FIRST_USER_ADMIN": "1",
+        "ALLOW_GUEST": "1",
+        "INVITE_ONLY": "0",
+        "PASSWORD_LOGIN": "1",
+        "API_TOKENS": "1",
+        "MEDIA_UPLOADS": "1",
+        "MEDIA_QUOTA_MB": "200",
+        "MEDIA_IMAGE_MAX_MB": "2",
+        "MEDIA_GIF_MAX_MB": "8",
+        "MEDIA_VIDEO_MAX_MB": "24",
+        "MEDIA_VIDEO_MAX_SEC": "60",
+        "MEDIA_AUDIO_MAX_MB": "2",
+        "MEDIA_GC_GRACE_DAYS": "14",
+        "MEDIA_UPLOADS_PER_HOUR": "600",
+        "TRAINERS": "1",
+        "LIBRARY": "1",
+        "SHARE_VIDEO_MAX_MB": "24",
+        "INTEGRATIONS": "webhook",
+        "AUDIT_LOG": "1",
+        "AUDIT_MAX": "5000",
+        "AUDIT_DAYS": "90",
+        "AUDIT_IP": "net",
+        "SESSION_DAYS": "90"
+      }
+    },
+    "dev": {
+      "d1_databases": [
+        {
+          "binding": "DB",
+          "database_name": "opengym-db",
+          "database_id": "a6af1566-abdc-4447-9d2a-f025cb2161d7",
+          "migrations_dir": "migrations"
+        }
+      ],
+      "kv_namespaces": [
+        {
+          "binding": "MEDIA_KV",
+          "id": "1e55429f1d44495896ef823bcc913443"
+        }
+      ],
+      "vars": {
+        "ENVIRONMENT": "dev",
+        "DEV_MODE": "1",
         "RP_NAME": "openGym (Dev)",
         "RP_ID": "localhost",
-        "ORIGIN": "http://localhost:8787"
+        "ORIGIN": "http://localhost:8787",
+        "PASSWORD_LOGIN": "1",
+        "MEDIA_VIDEO_MAX_MB": "24"
       }
     }
   }
