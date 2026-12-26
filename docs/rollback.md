@@ -20,19 +20,20 @@ npx wrangler deployments list --env="" -c cloudflare/wrangler.jsonc
 npx wrangler rollback --env="" -c cloudflare/wrangler.jsonc
 ```
 
-## 3. Rolling Back the D1 Schema (`0001_initial.sql`)
+## 3. Rolling Back the D1 Schema (`0002` & `0001`)
 
 > [!WARNING]
 > Dropping tables destroys D1-stored state. Always run `wrangler d1 export` first.
 
-The rollback script lives outside `cloudflare/migrations/` (in `cloudflare/migrations_rollback/0001_rollback.sql`) so Wrangler does not accidentally execute it during forward migrations:
+The rollback scripts live outside `cloudflare/migrations/` (in `cloudflare/migrations_rollback/`) so Wrangler does not accidentally execute them during forward migrations:
 
 ```bash
-# Local reset
+# Local reset (0002 first, then 0001 if doing a full reset)
+npx wrangler d1 execute opengym-db --local --env="" --file cloudflare/migrations_rollback/0002_rollback.sql -c cloudflare/wrangler.jsonc
 npx wrangler d1 execute opengym-db --local --env="" --file cloudflare/migrations_rollback/0001_rollback.sql -c cloudflare/wrangler.jsonc
 
-# Remote reset (destructive — export first!)
-npx wrangler d1 execute opengym-db --remote --env="" --file cloudflare/migrations_rollback/0001_rollback.sql -c cloudflare/wrangler.jsonc
+# Remote rollback of 0002 only (destructive for drive_connections/progress_photos — export first!)
+npx wrangler d1 execute opengym-db --remote --env="" --file cloudflare/migrations_rollback/0002_rollback.sql -c cloudflare/wrangler.jsonc
 ```
 
 ## 4. Reverting Data Migration to Self-Hosted Node.js

@@ -1,19 +1,19 @@
-# Data Migration Guide (Self-Hosted `DATA_DIR` -> Cloudflare D1 & KV)
+# Data Migration Guide (Self-Hosted `DATA_DIR` -> Cloudflare D1 & Supabase Storage)
 
 > [!IMPORTANT]
-> **Production Data Status:** No real self-hosted `DATA_DIR` was present on the build workstation during this migration, so **real production user data has NOT yet been migrated** to remote `opengym-db` / `MEDIA_KV`. All migration, chunking, FK, media-reference, and reconciliation checks were verified using synthetic fixture data on local D1/KV. Running `migrate-data.mjs` from the host holding your production `DATA_DIR` is an explicit prerequisite before decommissioning that host.
+> **Production Data Status:** No real self-hosted `DATA_DIR` was present on the build workstation during this migration, so **real production user data has NOT yet been migrated** to remote `opengym-db` / Supabase `opengym-media`. All migration, chunking, FK, media-reference, legacy `dayPhotos` exclusion, and reconciliation checks were verified using synthetic fixture data on local D1. Running `migrate-data.mjs` from the host holding your production `DATA_DIR` is an explicit prerequisite before decommissioning that host.
 
-This document covers migrating existing self-hosted openGym persistent data (`DATA_DIR`) to Cloudflare D1 and Workers KV without data loss or mutation of the original source directory.
+This document covers migrating existing self-hosted openGym persistent data (`DATA_DIR`) to Cloudflare D1 and Supabase Storage without data loss or mutation of the original source directory.
 
 ## 1. Source Data Inventory
 
 Self-hosted openGym (`api/server.js`) stores persistent state under `DATA_DIR`:
 
-| Source File / Directory | Target Storage | Target Table / Key |
+| Source File / Directory | Target Storage | Target Table / Path |
 |---|---|---|
 | `db.json` (`users`, `creds`, `invites`, `subs`, `deviceLinks`, `watchLinks`, `apiTokens`, `oauthClients`) | Cloudflare D1 | `users`, `passkeys`, `invites`, `push_subscriptions`, `device_links`, `watch_links`, `api_tokens`, `oauth_clients` |
-| `state-<uid>.json` | Cloudflare D1 | `user_states` (and `user_state_chunks` when `> 700 KB`) |
-| `uploads/<uid>/<hash>.<ext>` | Workers KV + D1 | `MEDIA_KV` (`media:<uid>:<hash>`) + `media_objects` |
+| `state-<uid>.json` | Cloudflare D1 | `user_states` (and `user_state_chunks` when `> 60 KB` in SQL batches) |
+| `uploads/<uid>/<hash>.<ext>` (workout/exercise media) | Supabase Storage (`opengym-media`) + D1 | `media/<uid>/<hash>` + `media_objects` (`provider='supabase'`); legacy `dayPhotos` hashes are excluded |
 | `org.json` | Cloudflare D1 | `gyms`, `gym_staff`, `free_trainers`, `gym_memberships`, `grants`, `consents`, `trainer_codes` |
 | `share/<uid>.json` | Cloudflare D1 | `share_log`, `share_inbox`, `share_undo` |
 | `shared/items.json`, `shared/blocklist.json`, `shared/media/*` | D1 + KV | `shared_items`, `shared_blocklist`, `shared_media`, `MEDIA_KV` (`shared:<hash>`) |

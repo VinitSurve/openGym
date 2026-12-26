@@ -50,7 +50,7 @@ def main():
     assert st == 200, f"/api/config expected 200, got {st}"
     cfg = json.loads(raw)
     assert cfg.get("password_login") is True, f"password_login expected True: {cfg}"
-    assert cfg.get("media", {}).get("videoMB") == 24, f"videoMB expected 24: {cfg.get('media')}"
+    assert cfg.get("media", {}).get("videoMB") == 50, f"videoMB expected 50 (Supabase bucket limit): {cfg.get('media')}"
     print(f"[PASS] GET /api/config -> signed_in={cfg.get('signed_in')}, videoMB={cfg['media']['videoMB']}")
 
     # Unauthenticated endpoints must deny access
@@ -220,7 +220,9 @@ def main():
         assert data_after_reload["state"]["workouts"][0]["note"] == "online-synced"
         print("[PASS] State persisted in D1 across hard browser reload", flush=True)
 
-        # D. Test KV media upload/download from authenticated session, and test SSRF guard via Python HTTP
+        # D. Test live Supabase Storage app-media upload/download/auth from authenticated session + SSRF guard
+        unauth_media_st, _, _ = http_req(f"{base}/api/media/{MIN_PNG_SHA}")
+        assert unauth_media_st == 401, f"Unauth /api/media expected 401, got {unauth_media_st}"
         media_check = page.evaluate(
             f"""async () => {{
                 const b64 = "{base64.b64encode(MIN_PNG).decode()}";
@@ -245,7 +247,60 @@ def main():
             body=json.dumps({"endpoint": "http://127.0.0.1:8080/steal", "keys": {"p256dh": "AA", "auth": "BB"}}).encode(),
         )
         assert ssrf_st == 400, f"SSRF push endpoint expected 400, got {ssrf_st}"
-        print(f"[PASS] KV media upload/download & SSRF check passed in production: {media_check}, ssrf={ssrf_st}", flush=True)
+        print(f"[PASS] Live Supabase media upload/download & SSRF check passed: {media_check}, ssrf={ssrf_st}", flush=True)
+
+        # D2. Verify Private Progress Photos route, Google Drive fail-closed OAuth status, and zero local gallery/IDB/Cache writes
+        page.goto(f"{base}/#/progress-photos", wait_until="domcontentloaded")
+        page.get_by_role("heading", name="Progress photos").wait_for(state="visible", timeout=15000)
+        pp_audit = page.evaluate(
+            """async () => {
+                const fileInputs = document.querySelectorAll('input[type="file"]').length;
+                const btns = [...document.querySelectorAll('button')].map(b => b.textContent.trim());
+                const driveStatus = await (await fetch('/api/progress-photos/drive/status')).json();
+                const driveList = await (await fetch('/api/progress-photos')).json();
+                const connectRes = await fetch('/api/progress-photos/drive/connect', { method: 'POST' });
+                const connectJson = await connectRes.json();
+                const idbBlobsCount = await new Promise(resolve => {
+                    const req = indexedDB.open('opengym-media');
+                    req.onerror = () => resolve(0);
+                    req.onsuccess = () => {
+                        const db = req.result;
+                        if (!db.objectStoreNames.contains('blobs')) { db.close(); return resolve(0); }
+                        const tx = db.transaction('blobs', 'readonly');
+                        const cnt = tx.objectStore('blobs').count();
+                        cnt.onsuccess = () => { db.close(); resolve(cnt.result); };
+                        cnt.onerror = () => { db.close(); resolve(-1); };
+                    };
+                });
+                const cacheKeys = await caches.keys();
+                let progressCached = false;
+                for (const k of cacheKeys) {
+                    const c = await caches.open(k);
+                    const reqs = await c.keys();
+                    if (reqs.some(r => r.url.includes('/progress-photos'))) progressCached = true;
+                }
+                return {
+                    fileInputs,
+                    hasAddPhotos: btns.includes('Add photos'),
+                    hasTakePhoto: btns.includes('Take photo'),
+                    hasCategories: ['Front', 'Side', 'Back'].every(c => btns.includes(c)),
+                    driveStatus,
+                    driveListCount: Array.isArray(driveList.photos) ? driveList.photos.length : -1,
+                    connectStatus: connectRes.status,
+                    connectCode: connectJson.code,
+                    hasProgressLocalKey: Object.keys(localStorage).some(k => k.toLowerCase().includes('progress')),
+                    idbBlobsCount,
+                    progressCached,
+                };
+            }"""
+        )
+        assert pp_audit["fileInputs"] == 0, f"Unexpected gallery file input: {pp_audit}"
+        assert pp_audit["hasAddPhotos"] is False, f"Unexpected Add photos button: {pp_audit}"
+        assert pp_audit["hasTakePhoto"] is True and pp_audit["hasCategories"] is True, f"Missing camera/category UI: {pp_audit}"
+        assert pp_audit["driveListCount"] == 0 and pp_audit["driveStatus"]["scope"] == "https://www.googleapis.com/auth/drive.file"
+        assert pp_audit["hasProgressLocalKey"] is False and pp_audit["progressCached"] is False
+        assert pp_audit["idbBlobsCount"] == 0, f"Unexpected blobs persisted in IndexedDB opengym-media: {pp_audit}"
+        print(f"[PASS] Private Progress Photos UI & zero-local-storage privacy verified: configured={pp_audit['driveStatus']['configured']}, connect={pp_audit['connectStatus']}/{pp_audit['connectCode']}", flush=True)
 
         # Ensure Settings/History routes load cleanly before offline test so lazy chunks are cached if visited
         page.goto(f"{base}/#/history", wait_until="domcontentloaded")
@@ -309,14 +364,14 @@ def main():
             }}"""
         )
         assert del_status["status"] == 200, f"Cleanup /api/account/delete failed: {del_status}"
-        print(f"[PASS] Cleaned up synthetic E2E user {e2e_user} and its KV media")
+        print(f"[PASS] Cleaned up synthetic E2E user {e2e_user} and its Supabase media")
 
         browser.close()
 
-    # Ignore expected 401/offline console messages during offline reload simulation
+    # Ignore expected offline/unconfigured-OAuth console messages during offline reload & unlinked-Drive checks
     unexpected_console = [
         m for m in console_errors
-        if "ERR_INTERNET_DISCONNECTED" not in m and "Failed to fetch" not in m
+        if "ERR_INTERNET_DISCONNECTED" not in m and "Failed to fetch" not in m and "503" not in m
     ]
     assert not page_errors, f"Unhandled page errors: {page_errors}"
     assert not unexpected_console, f"Unexpected console errors: {unexpected_console}"

@@ -213,17 +213,22 @@ flowchart LR
   end
 
   subgraph Cloudflare["Cloudflare Free Plan (*.workers.dev)"]
-    SA["Workers Static Assets<br/>(frontend/dist + 180 px exercise-media)"]
+    SA["Workers Static Assets<br/>(frontend/dist + 180 px media + /demo + /routines)"]
     W["Cloudflare Worker<br/>Fetch + 1-min Cron Trigger"]
-    D1[("Cloudflare D1<br/>Relational DB + User State")]
-    KV[("Cloudflare Workers KV<br/>Uploaded Media Blobs <= 24 MiB")]
+    D1[("Cloudflare D1<br/>Users, State, Progress Metadata")]
+  end
+
+  subgraph Storage["External Free Storage (No R2, No KV Media)"]
+    SB[("Supabase Storage<br/>Private bucket: opengym-media<br/>App & Shared Library Media <= 50 MiB")]
+    GD[("Google Drive<br/>openGym/Progress Photos/User/&lt;uid&gt;/YYYY/MM/<br/>Personal Progress Photos Only")]
   end
 
   B -- "Static files (0 Worker reqs)" --> SA
   B -- "HTTPS /api/* (Cookie)" --> W
   M -- "HTTPS /api/* (Bearer)" --> W
   W --> D1
-  W --> KV
+  W -- "Service role API" --> SB
+  W -- "User OAuth (drive.file)" --> GD
   W -. "HTTPS Web Push / OIDC / AI / Webhook" .-> EXT["External HTTPS Services"]
 ```
 
@@ -243,7 +248,8 @@ flowchart LR
 | Audit log (`api/server.js`) | 2. Architectural adaptation | D1 `audit_log` table with IP masking & retention pruning |
 | Device links, recovery codes, phone pairing, watch relay | 2. Architectural adaptation | D1 tables (`device_links`, `pairings`, `watch_codes`, `watch_links`, `watch_mailboxes`) |
 | Scoped API tokens, Calendar ICS, MCP OAuth 2.1 | 2. Architectural adaptation | D1 tables + WebCrypto + `fetch()` for CIMD |
-| Custom exercise/workout media (`api/media.js`) | 3. Alternative implementation (no R2) | Workers KV (`MEDIA_KV`, <= 24 MiB/object) + D1 `media_objects` metadata + orphan rollback |
+| Custom exercise/workout/shared media (`api/media.js`, `cloudflare/src/storage.js`) | 3. External free object storage | **Supabase Storage** (`opengym-media` private bucket, `<= 50 MiB`) + D1 metadata + orphan cleanup; progress photos explicitly blocked from Supabase (`403`) |
+| Private Progress Camera (`ProgressPhotos.jsx`, `cloudflare/src/drive.js`) | 2. / 4. Private camera + Drive OAuth | Live `getUserMedia()` (`Front` / `Side` / `Back`), in-memory preview/retake, resumable upload -> **Google Drive** + D1 `progress_photos` consistency; ZERO gallery picker / IDB / localStorage / Cache Storage persistence |
 | Web Push (`web-push`) + Rest timers + Reminders | 3. Alternative implementation | Zero-dep WebCrypto RFC 8291/8292 (`fetch()`) + D1 `rest_timers` + 1-min Cron Trigger |
 | AI Coach (`api/coach/*`) | 2. / 5. Partial adaptation | HTTPS providers (Anthropic, OpenAI, Gemini, OpenRouter) + `fixture` via `fetch()` & `waitUntil()`; local CLI spawns (`claude`/`codex` subprocesses) unsupported in Workers |
 | Integrations (`webhook`, `strava`) & Community Library & Trainers | 2. Architectural adaptation | D1 normalized tables + KV for shared media + Cron outbox delivery |

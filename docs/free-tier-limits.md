@@ -12,7 +12,9 @@ openGym is engineered to run entirely within Cloudflare's **Free** tier with **n
 | **Workers Static Assets** | `20,000` files/version, `25 MiB`/file | `frontend/dist` (~257 files) + `catalogue/media` (13,109 files) = ~13,366 files, all well under 25 MiB. |
 | **D1 Free** | `5,000,000` rows read/day, `100,000` rows written/day, `500 MB`/DB | User state is stored in `user_states` (1 row read/write per sync, chunked only above 750 KB) rather than rewriting hundreds of workout rows per set. `GET /api/data/rev` reads 1 row. Cron reminders read only `reminder_on = 1` rows. |
 | **D1 Max Row Size** | `1 MB` (approx. string/blob ceiling) | States > 750 KB automatically split overflow payload into `user_state_chunks` within a D1 batch transaction. |
-| **Workers KV Free** | `1 GB` storage, `100,000` reads/day, `1,000` writes/day, `25 MiB`/value | KV is used **only** for uploaded custom media objects (`MEDIA_KV`) and shared library media, never for high-frequency state, sessions, challenges, or rate limits. Single media uploads are capped at `24 MiB` (videos > 12 MB are compressed client-side first). |
+| **Workers KV** | Not required (removed from runtime) | Media moved to Supabase Storage (`opengym-media`) & personal progress photos to Google Drive; D1 handles auth challenges, rate limits, and metadata |
+| **Supabase Free** | `1 GB` storage, `50 MiB` max object | Dedicated private bucket `opengym-media` for workout/exercise & library media only (`MEDIA_VIDEO_MAX_MB=50`); personal progress photos are rejected (`403`) |
+| **Google Drive (User Quota)** | Per-user Drive quota | Stores private Front/Side/Back progress photos under `openGym/Progress Photos/User/<uid>/<YYYY>/<MM>/`; quota errors (`403 storageQuotaExceeded`) return HTTP `507` cleanly |
 
 ## Behavior When Limits Are Reached (Safe Failure Mode)
 

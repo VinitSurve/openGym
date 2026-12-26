@@ -610,20 +610,32 @@ jobs:
           (cd cloudflare && npm ci --ignore-scripts --no-audit --no-fund)
       - name: Syntax check Worker & migration scripts
         run: node --check cloudflare/worker.js cloudflare/src/*.js scripts/cloudflare/*.mjs
-      - name: Local D1 schema migration, rollback & catalogue blocklist seed
+      - name: Local D1 schema migrations (0001 + 0002), rollback & catalogue blocklist seed
         run: |
           yes | npx wrangler d1 migrations apply opengym-db --local --env= -c cloudflare/wrangler.jsonc
+          npx wrangler d1 execute opengym-db --local --env= --file cloudflare/migrations_rollback/0002_rollback.sql -c cloudflare/wrangler.jsonc --yes
           npx wrangler d1 execute opengym-db --local --env= --file cloudflare/migrations_rollback/0001_rollback.sql -c cloudflare/wrangler.jsonc --yes
           rm -rf cloudflare/.wrangler/state
           yes | npx wrangler d1 migrations apply opengym-db --local --env= -c cloudflare/wrangler.jsonc
           node scripts/cloudflare/seed-catalogue-hashes.mjs --local
-      - name: Worker integration, media & security tests
+      - name: Worker integration, Supabase Storage, Google Drive & security tests
         run: |
           node --test \
             --test-reporter=spec --test-reporter-destination=stdout \
             --test-reporter=./scripts/ci/node-test-reporter.mjs --test-reporter-destination=cloudflare/test-results.jsonl \
             --test-reporter=junit --test-reporter-destination=cloudflare/junit.xml \
             cloudflare/worker.test.mjs
+      - name: Private Progress Camera & Drive Privacy PWA tests
+        run: |
+          cd frontend && npx vitest run \
+            src/lib/progress-photos.test.js \
+            src/components/PhotoCamera.test.jsx \
+            src/views/ProgressPhotos.test.js \
+            src/views/ProgressPhotos.compare.test.jsx \
+            src/views/ProgressPhotos.delete.test.jsx \
+            src/views/ProgressPhotos.camera.test.jsx \
+            src/views/ProgressPhotos.gallery.test.jsx \
+            src/views/subscreen-header.test.js
       - name: Synthetic DATA_DIR migration & reconciliation check
         run: |
           node -e '
@@ -632,12 +644,14 @@ jobs:
             fs.mkdirSync(path.join(src, "uploads/u1"), { recursive: true });
             const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64");
             const h = crypto.createHash("sha256").update(png).digest("hex");
+            const dp = crypto.createHash("sha256").update("legacy-day-photo").digest("hex");
             fs.writeFileSync(path.join(src, `uploads/u1/${h}.png`), png);
+            fs.writeFileSync(path.join(src, `uploads/u1/${dp}.png`), png);
             fs.writeFileSync(path.join(src, "db.json"), JSON.stringify({ users: [{ id: "u1", name: "CiUser", nameKey: "ciuser", sv: 0, admin: true, owner: true, created: "2026-01-01T00:00:00Z" }] }));
-            fs.writeFileSync(path.join(src, "state-u1.json"), JSON.stringify({ _rev: 1, _wid: "w1", routines: [{ id: "r1", name: "Upper" }], workouts: [{ id: "w1", d: "2026-01-01" }], customEx: [{ id: "c1", name: "Custom", media: { hash: h, mime: "image/png" } }] }));
+            fs.writeFileSync(path.join(src, "state-u1.json"), JSON.stringify({ _rev: 1, _wid: "w1", routines: [{ id: "r1", name: "Upper" }], workouts: [{ id: "w1", d: "2026-01-01" }], customEx: [{ id: "c1", name: "Custom", media: { hash: h, mime: "image/png" } }], dayPhotos: { "2026-01-01": { v: [{ m: dp, ts: 1 }] } } }));
             execFileSync("node", ["scripts/cloudflare/migrate-data.mjs", "--source", src, "--local", "--backup-dir", bak], { stdio: "inherit" });
             const rep = JSON.parse(fs.readFileSync(path.join(bak, "reconciliation-report.json"), "utf8"));
-            if (rep.domainSummary.missingSourceMedia !== 0 || rep.foreignKeyViolations !== 0 || rep.kvMissing !== 0) process.exit(1);
+            if (rep.domainSummary.missingSourceMedia !== 0 || rep.domainSummary.legacyProgressPhotosExcluded !== 1 || rep.foreignKeyViolations !== 0 || rep.mediaMissing !== 0) process.exit(1);
           '
       - name: Frontend typecheck & Cloudflare full static bundle build
         run: |
