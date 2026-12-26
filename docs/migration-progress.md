@@ -9,8 +9,8 @@ Branch: `cloudflare-native-migration`
 |---|---|---|---|
 | **Milestone 1** | Full Audit & Target Architecture | Completed | 100% |
 | **Milestone 2** | Cloudflare Infrastructure Setup | Completed | 100% |
-| **Milestone 3** | Backend Migration (Workers + D1 + KV) | In Progress | 0% |
-| **Milestone 4** | Frontend & PWA Integration | Pending | 0% |
+| **Milestone 3** | Backend Migration (Workers + D1 + KV) | Completed | 100% |
+| **Milestone 4** | Frontend & PWA Integration | In Progress | 0% |
 | **Milestone 5** | Data Migration Tooling & Verification | Pending | 0% |
 | **Milestone 6** | Deployment & Secret Configuration | Pending | 0% |
 | **Milestone 7** | Complete QA (Unit, Integration, Security, E2E, PWA) | Pending | 0% |
@@ -34,5 +34,8 @@ Branch: `cloudflare-native-migration`
 - Created `cloudflare/build.sh`, `cloudflare/package.json`, and `cloudflare/_headers`.
 - Verified `bash cloudflare/build.sh` (13,367 files staged) and `npx wrangler deploy --dry-run -c cloudflare/wrangler.jsonc`.
 
-### Milestone 3 — Backend Migration (In Progress)
+### Milestone 3 — Backend Migration (Completed)
 - **Step 3.1 (D1 Schema & Migrations)**: Created `cloudflare/migrations/0001_initial.sql` (48 normalized tables + indexes), `cloudflare/migrations_rollback/0001_rollback.sql`, and `docs/database-schema.md`. Verified locally via `wrangler d1 migrations apply --local`.
+- **Step 3.2 (Core & Auth)**: Implemented `config.js`, `crypto.js` (WebCrypto PBKDF2-SHA256 + AES-GCM + HMAC), `http.js` (gzip DecompressionStream, CORS, CSRF), `rate-limit.js` (D1-backed backoff/windows), `audit.js`, `session.js`, `auth.js`, and `oidc.js`.
+- **Step 3.3 (Data, Media, Push & Subsystems)**: Implemented `data.js` (chunked `user_states`), `tokens.js` (`ogt_` + ICS + OAuth 2.1), `media.js` (KV blobs + orphan rollback + MP4/magic sniffing), `webpush.js` + `push.js` (RFC 8291/8292 + Cron reminders), `admin.js`, `watch.js`, `integrations.js`, `library.js`, `trainers.js`, `coach.js`, and `cloudflare/worker.js`.
+- Verified Wrangler bundle builds cleanly (`2231.53 KiB` raw / `426.53 KiB` gzipped < 3 MiB Workers Free limit).
