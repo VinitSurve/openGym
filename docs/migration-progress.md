@@ -11,9 +11,9 @@ Branch: `cloudflare-native-migration`
 | **Milestone 2** | Cloudflare Infrastructure Setup | Completed | 100% |
 | **Milestone 3** | Backend Migration (Workers + D1 + KV) | Completed | 100% |
 | **Milestone 4** | Frontend & PWA Integration | Completed | 100% |
-| **Milestone 5** | Data Migration Tooling & Verification | In Progress | 50% |
+| **Milestone 5** | Data Migration Tooling & Verification | Completed | 100% |
 | **Milestone 6** | Deployment & Secret Configuration | Pending | 0% |
-| **Milestone 7** | Complete QA (Unit, Integration, Security, E2E, PWA) | Pending | 0% |
+| **Milestone 7** | Complete QA (Unit, Integration, Security, E2E, PWA) | In Progress | 0% |
 | **Milestone 8** | Final Documentation & PR | Pending | 0% |
 
 ## Milestone Log
@@ -45,3 +45,9 @@ Branch: `cloudflare-native-migration`
 - Verified `frontend/public/sw.js` + `dist/sw.js` app shell precaching (`LAZY` asset stamp, `CACHE = 'opengym-rt-...'`), `/api/` network pass-through, and persistent `/exercise-media/` LRU cache (`MEDIA = 'opengym-media-v1'`, 150 MB / 3,000 items).
 - Added explicit `Cache-Control: no-cache` headers for `/` and `/index.html` alongside immutable `/assets/*` and `/sw.js` `no-cache, no-store, must-revalidate` in `cloudflare/_headers`.
 - Executed `frontend` Vitest suite (`1,024/1,025` files / `11,904` tests on parallel run; timing-sensitive `src/lib/watch-sync.sim.test.js` verified `29/29` passing standalone) and rebuilt `dist/` (`13,367` files staged).
+
+### Milestone 5 — Data Migration Tooling & Verification (Completed)
+- Created `scripts/cloudflare/seed-catalogue-hashes.mjs` and seeded all `13,108` SHA-256 hashes from `api/library/catalogue-hashes.json` into local D1 `catalogue_blocklist` (`Verified D1 catalogue_blocklist count: 13108`).
+- Created `scripts/cloudflare/migrate-data.mjs`: creates non-destructive `DATA_DIR` backup copy, validates duplicate emails & foreign keys, chunks states (`> 60 KB` for SQL file statement limits), enforces `<= 24 MiB` KV cap, uploads media with KV-orphan rollback on D1 failure, and verifies row counts (`UNION ALL`), `PRAGMA foreign_key_check`, and KV existence.
+- Executed synthetic end-to-end migration verification against local D1 & KV (including `760 KB` chunked state -> 13 chunks + PNG media blob -> KV + `org.json` + `audit.log` -> `0` mismatches, `0` missing KV keys).
+- Created `docs/data-migration.md` and `docs/rollback.md`, and updated `.gitignore` to ignore `.dev.vars` and `backups/`.

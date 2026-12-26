@@ -1,0 +1,73 @@
+# Data Migration Guide (Self-Hosted `DATA_DIR` -> Cloudflare D1 & KV)
+
+This document covers migrating existing self-hosted openGym persistent data (`DATA_DIR`) to Cloudflare D1 and Workers KV without data loss or mutation of the original source directory.
+
+## 1. Source Data Inventory
+
+Self-hosted openGym (`api/server.js`) stores persistent state under `DATA_DIR`:
+
+| Source File / Directory | Target Storage | Target Table / Key |
+|---|---|---|
+| `db.json` (`users`, `creds`, `invites`, `subs`, `deviceLinks`, `watchLinks`, `apiTokens`, `oauthClients`) | Cloudflare D1 | `users`, `passkeys`, `invites`, `push_subscriptions`, `device_links`, `watch_links`, `api_tokens`, `oauth_clients` |
+| `state-<uid>.json` | Cloudflare D1 | `user_states` (and `user_state_chunks` when `> 700 KB`) |
+| `uploads/<uid>/<hash>.<ext>` | Workers KV + D1 | `MEDIA_KV` (`media:<uid>:<hash>`) + `media_objects` |
+| `org.json` | Cloudflare D1 | `gyms`, `gym_staff`, `free_trainers`, `gym_memberships`, `grants`, `consents`, `trainer_codes` |
+| `share/<uid>.json` | Cloudflare D1 | `share_log`, `share_inbox`, `share_undo` |
+| `shared/items.json`, `shared/blocklist.json`, `shared/media/*` | D1 + KV | `shared_items`, `shared_blocklist`, `shared_media`, `MEDIA_KV` (`shared:<hash>`) |
+| `integrations/u-<uid>.json`, `integrations/outbox.json` | Cloudflare D1 | `integrations`, `integration_outbox` |
+| `coach.json` | Cloudflare D1 | `coach_config` |
+| `vapid.json` | Cloudflare D1 | `app_config` (`vapid_public`, `vapid_private`) |
+| `secret` | Cloudflare Worker Secret | `wrangler secret put SERVER_SECRET` (do not store in SQL/Git) |
+| `audit.log` | Cloudflare D1 | `audit_log` |
+| `api/library/catalogue-hashes.json` (13,108 hashes) | Cloudflare D1 | `catalogue_blocklist` |
+
+## 2. Schema Migration & Catalogue Blocklist Seeding
+
+Before importing user data, apply the D1 schema and seed the licensed-media blocklist:
+
+```bash
+# Apply D1 schema locally or remotely
+npx wrangler d1 migrations apply opengym-db --local --env="" -c cloudflare/wrangler.jsonc
+npx wrangler d1 migrations apply opengym-db --remote --env="" -c cloudflare/wrangler.jsonc
+
+# Seed catalogue_blocklist (13,108 SHA-256 hashes)
+node scripts/cloudflare/seed-catalogue-hashes.mjs --local
+node scripts/cloudflare/seed-catalogue-hashes.mjs --remote
+```
+
+## 3. Running `DATA_DIR` Migration (`migrate-data.mjs`)
+
+`scripts/cloudflare/migrate-data.mjs` never modifies `--source`:
+
+1. Copies `--source` to a timestamped backup directory (`--backup-dir`, or system temp by default).
+2. Validates email uniqueness, filters orphan child rows against valid user IDs, chunks states `> 700 KB`, and checks Workers KV size limits (`<= 24 MiB` per media file).
+3. Imports SQL batches to D1, uploads binary blobs to `MEDIA_KV` with metadata (`{ mime, ext, size }`), and rolls back any KV object if the D1 `media_objects` insert fails.
+4. Runs `PRAGMA foreign_key_check;`, compares destination row counts against source counts, and verifies KV object presence.
+
+### Dry-run
+
+```bash
+node scripts/cloudflare/migrate-data.mjs --source /path/to/data --dry-run
+```
+
+### Local D1/KV verification run
+
+```bash
+node scripts/cloudflare/migrate-data.mjs --source /path/to/data --local --backup-dir ./backups/local-check
+```
+
+### Production import
+
+```bash
+# Preserve existing session/sealing compatibility by uploading the existing secret first:
+wrangler secret put SERVER_SECRET --env="" -c cloudflare/wrangler.jsonc < /path/to/data/secret
+
+# Run full backup, import, and post-import verification:
+node scripts/cloudflare/migrate-data.mjs --source /path/to/data --remote --backup-dir ./backups/prod-migration
+```
+
+## 4. Known Constraints & Edge Cases
+
+- **Legacy media `> 24 MiB`**: Workers KV rejects values above 25 MiB, so `migrate-data.mjs` caps uploads at 24 MiB (`25,165,824` bytes) and logs warnings for any skipped oversized files rather than failing the import.
+- **Passkeys (WebAuthn)**: Passkeys are bound to `RP_ID`. If migrating from a custom domain or `localhost`, users can sign in with their password or use Account -> Recovery / Device Link on the `workers.dev` origin to register a passkey bound to `opengym.<subdomain>.workers.dev`.
+- **Legacy scrypt password hashes**: Imported `$scrypt$...` hashes verify via the Worker's pure-JS `scrypt` verifier on first login and automatically rehash to hardware-accelerated WebCrypto PBKDF2-SHA256 (`100,000` iterations) to stay well within the 10 ms Workers Free CPU limit.
