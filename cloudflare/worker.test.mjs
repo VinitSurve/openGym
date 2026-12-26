@@ -1200,4 +1200,115 @@ describe('Cloudflare Worker integration & security', () => {
     assert.ok(env.MEDIA_KV.store.has(`media:${u1.id}:${hKeep}`));
     assert.equal(env.MEDIA_KV.store.has(`media:${u2.id}:${hDrop}`), false);
   });
+
+  it('enforces atomic single-use OIDC state, flow cookie binding, expiry, and allowlisted cross-origin redirect', async () => {
+    const { publicKey, privateKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
+    const jwk = publicKey.export({ format: 'jwk' });
+    jwk.kid = 'k-oidc-1';
+    jwk.alg = 'RS256';
+    jwk.use = 'sig';
+
+    const VERCEL_ORIGIN = 'https://opengym-git-cloudflare-native-migration-vinitsurves-projects.vercel.app';
+    const ISSUER = 'https://idp.example.test';
+    const CLIENT_ID = 'opengym-oidc-test';
+    let lastNonce = '';
+    const signIdToken = (nonce) => {
+      const nowSec = Math.floor(Date.now() / 1000);
+      const hdr = Buffer.from(JSON.stringify({ alg: 'RS256', typ: 'JWT', kid: 'k-oidc-1' })).toString('base64url');
+      const payload = Buffer.from(JSON.stringify({
+        iss: ISSUER,
+        sub: 'sub_oidc_user_1',
+        aud: CLIENT_ID,
+        azp: CLIENT_ID,
+        nonce,
+        iat: nowSec,
+        exp: nowSec + 600,
+        email: 'oidc-member@example.test',
+        email_verified: true,
+        name: 'OIDC Member',
+      })).toString('base64url');
+      const sig = crypto.sign('RSA-SHA256', Buffer.from(`${hdr}.${payload}`), privateKey).toString('base64url');
+      return `${hdr}.${payload}.${sig}`;
+    };
+
+    const prevFetch = globalThis.fetch;
+    globalThis.fetch = async (url, init) => {
+      const u = String(url);
+      if (u === `${ISSUER}/.well-known/openid-configuration`) {
+        return new Response(JSON.stringify({
+          issuer: ISSUER,
+          authorization_endpoint: `${ISSUER}/authorize`,
+          token_endpoint: `${ISSUER}/token`,
+          jwks_uri: `${ISSUER}/jwks.json`,
+          id_token_signing_alg_values_supported: ['RS256'],
+          code_challenge_methods_supported: ['S256'],
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (u === `${ISSUER}/jwks.json`) {
+        return new Response(JSON.stringify({ keys: [jwk] }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (u === `${ISSUER}/token`) {
+        return new Response(JSON.stringify({
+          id_token: signIdToken(lastNonce),
+          access_token: 'idp-access-token',
+          token_type: 'Bearer',
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      return prevFetch(url, init);
+    };
+
+    try {
+      const env = makeEnv({
+        ALLOWED_ORIGINS: VERCEL_ORIGIN,
+        OIDC_ISSUER: ISSUER,
+        OIDC_CLIENT_ID: CLIENT_ID,
+        OIDC_CLIENT_SECRET: 'oidc-client-secret-value',
+      });
+
+      // 1. Missing/tampered flow cookie consumes state atomically and fails with oidc-error=state
+      const startBad = await call(env, 'GET', `/api/oidc/start?mode=web&ret=${encodeURIComponent(VERCEL_ORIGIN)}`);
+      assert.equal(startBad.status, 302);
+      const authBad = new URL(startBad.headers.get('location'));
+      const stateBad = authBad.searchParams.get('state');
+      assert.ok(stateBad);
+      const cbMissingCookie = await call(env, 'GET', `/api/oidc/callback?state=${encodeURIComponent(stateBad)}&code=c1`);
+      assert.equal(cbMissingCookie.status, 302);
+      assert.ok(cbMissingCookie.headers.get('location').includes('oidc-error=state'));
+      assert.equal(await env.DB.prepare('SELECT state FROM oidc_flows WHERE state = ?').bind(stateBad).first(), null);
+
+      // 2. Expired state row is rejected cleanly
+      const startExp = await call(env, 'GET', `/api/oidc/start?mode=web&ret=${encodeURIComponent(VERCEL_ORIGIN)}`);
+      const expState = new URL(startExp.headers.get('location')).searchParams.get('state');
+      const expCookie = cookieFrom(startExp);
+      await env.DB.prepare('UPDATE oidc_flows SET expires_at = ? WHERE state = ?').bind(Date.now() - 1000, expState).run();
+      const cbExpired = await call(env, 'GET', `/api/oidc/callback?state=${encodeURIComponent(expState)}&code=c2`, { cookie: expCookie });
+      assert.equal(cbExpired.status, 302);
+      assert.ok(cbExpired.headers.get('location').includes('oidc-error=state'));
+
+      // 3. Valid state + matching flow cookie creates session, sets SameSite=None, and redirects to Vercel origin
+      const startOk = await call(env, 'GET', `/api/oidc/start?mode=web&ret=${encodeURIComponent(VERCEL_ORIGIN)}`);
+      assert.equal(startOk.status, 302);
+      const flowCookieVal = cookieFrom(startOk);
+      assert.ok(flowCookieVal.startsWith('__Host-gymoidc='));
+      const authOk = new URL(startOk.headers.get('location'));
+      const okState = authOk.searchParams.get('state');
+      lastNonce = authOk.searchParams.get('nonce');
+      assert.equal(authOk.searchParams.get('code_challenge_method'), 'S256');
+
+      const cbOk = await call(env, 'GET', `/api/oidc/callback?state=${encodeURIComponent(okState)}&code=good_code`, { cookie: flowCookieVal });
+      assert.equal(cbOk.status, 302);
+      assert.equal(cbOk.headers.get('location'), `${VERCEL_ORIGIN}/?oidc=signed-in#/`);
+      const sessSetCookies = cbOk.headers.getSetCookie ? cbOk.headers.getSetCookie() : [cbOk.headers.get('set-cookie') || ''];
+      const sidCookie = sessSetCookies.find(c => c.startsWith('__Host-gymsid='));
+      assert.ok(sidCookie, 'Expected __Host-gymsid cookie on OIDC login');
+      assert.ok(sidCookie.includes('SameSite=None'), 'Expected SameSite=None on cross-origin session cookie');
+
+      // 4. Replaying the same consumed OIDC state fails with oidc-error=state
+      const cbReplay = await call(env, 'GET', `/api/oidc/callback?state=${encodeURIComponent(okState)}&code=good_code`, { cookie: flowCookieVal });
+      assert.equal(cbReplay.status, 302);
+      assert.ok(cbReplay.headers.get('location').includes('oidc-error=state'));
+    } finally {
+      globalThis.fetch = prevFetch;
+    }
+  });
 });

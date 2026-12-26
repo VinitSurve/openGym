@@ -663,10 +663,18 @@ export function makeWorld ({ routines = {}, vi, rand = Math.random, pageInBackgr
     },
     /** Time passes: timers run, transfers and the context arrive, the phone's rest runs out. */
     async run (ms = 1000) {
-      for (let left = ms; left > 0; left -= 100) {
+      let left = ms
+      while (left > 0) {
         for (const w of watches) w.link.pump()
         restTick()
-        await vi.advanceTimersByTimeAsync(Math.min(100, left))
+        // When no fake timers, running phone rest, or reachable link traffic exist, fast-forward
+        // the remaining idle span in one step instead of spinning 100ms iterations (e.g. 5h = 180k ticks).
+        const idle = vi.getTimerCount() === 0
+          && !(phone.timer && !phone.timer.ready && !phone.timer.paused)
+          && !watches.some(w => w.reachable && (w.link.transfers.length || w.link.context))
+        const step = idle ? left : Math.min(100, left)
+        left -= step
+        await vi.advanceTimersByTimeAsync(step)
       }
       for (const w of watches) w.link.pump()
       restTick()
