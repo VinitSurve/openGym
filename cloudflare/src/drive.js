@@ -279,7 +279,7 @@ async function resumableUploadToDrive(token, { name, folderId, mime, bytes, user
     method: 'PUT',
     headers: {
       'Content-Type': mime,
-      'Content-Length': String(bytes.byteLength),
+      'Content-Range': `bytes 0-${bytes.byteLength - 1}/${bytes.byteLength}`,
     },
     body: bytes,
   });
@@ -664,6 +664,7 @@ export function driveRoutes({ db, env, secret, cfg, fetchImpl = fetch }) {
       if (res.status === 404) return json(404, { error: 'photo missing from Google Drive', code: 'drive-file-missing' });
       if (!res.ok) throw mapDriveApiFailure(res.status, await parseGoogleError(res));
 
+      const ext = row.mime === 'image/png' ? 'png' : row.mime === 'image/webp' ? 'webp' : 'jpg';
       return new Response(res.body, {
         status: 200,
         headers: {
@@ -674,7 +675,7 @@ export function driveRoutes({ db, env, secret, cfg, fetchImpl = fetch }) {
           'X-Content-Type-Options': 'nosniff',
           'Content-Security-Policy': "default-src 'none'; sandbox",
           'Cross-Origin-Resource-Policy': 'same-origin',
-          'Content-Disposition': `inline; filename="${row.capture_date}-${row.category}.jpg"`,
+          'Content-Disposition': `inline; filename="${row.capture_date}-${row.category}.${ext}"`,
           'X-Robots-Tag': 'noindex',
         },
       });
