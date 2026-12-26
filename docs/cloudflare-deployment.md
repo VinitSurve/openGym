@@ -79,3 +79,24 @@ npx wrangler dev -c cloudflare/wrangler.jsonc
 # Tail live production Worker logs
 npx wrangler tail --env= -c cloudflare/wrangler.jsonc
 ```
+
+## 5. Vercel Frontend & Cross-Origin PWA Hosting
+
+When openGym's React PWA is hosted on Vercel (`vercel.json` -> `bash scripts/vercel/build.sh`) against the Cloudflare Worker API:
+
+- Set `VITE_API_BASE` in Vercel Environment Variables (`https://opengym-staging.survevinit56.workers.dev` for Preview/Staging; `https://opengym.survevinit56.workers.dev` for Production). Both `frontend/src/lib/app-base.js` and `frontend/vite.config.js` (`sw.js` `pushsubscriptionchange`) stamp that origin at build time.
+- Set `ALLOWED_ORIGINS` on the corresponding Cloudflare Worker environment (`cloudflare/wrangler.jsonc`) to the exact Vercel origin (no wildcards), enabling `Access-Control-Allow-Credentials: true`, `SameSite=None; Secure; HttpOnly` session cookies, multi-origin WebAuthn `allowedRpIds`, and Drive OAuth redirect-back allowlisting.
+
+## 6. Google OAuth Consent Screen Readiness (`Testing` vs `Production`)
+
+The Google Cloud project (`opengym-518907`) currently configures its External OAuth Consent Screen in **`Testing`** publishing status for `survevinit56@gmail.com` with scope `https://www.googleapis.com/auth/drive.file`.
+
+### Implications of Remaining in `Testing`
+- **100-test-user limit**: Only explicitly listed test users (up to 100 total over the app's testing lifetime) can authorize Google Drive; any other Google account receives `Access blocked (403 access_denied)`.
+- **7-day refresh-token expiry**: Per Google OAuth policy for External apps in `Testing` status, issued refresh tokens expire **7 days** after authorization (`invalid_grant`), requiring users to click **Connect Google Drive** weekly (automatically marked `revoked` in `drive_connections` without deleting Drive photos or D1 metadata).
+
+### Manual Steps to Move to Google OAuth `Production` (Do Before Multi-User Rollout)
+1. Open Google Cloud Console -> **Google Auth platform / OAuth consent screen** (`opengym-518907`).
+2. Confirm **Authorized domains**, **App homepage**, **Privacy policy link** (`/privacy.html`), and **Developer contact email** are populated and match the deployed openGym origin.
+3. Click **Publish App** to move Publishing Status from **Testing** to **In production** (removes the 7-day refresh token expiration and 100-user cap).
+4. Complete Google's app verification prompt for `https://www.googleapis.com/auth/drive.file` (per-file user-created/opened scope — the narrowest non-full-Drive scope; Google may still request an app homepage/privacy/demo-video check or brand verification for External Production apps before removing the "unverified app" warning).

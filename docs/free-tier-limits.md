@@ -18,13 +18,14 @@ openGym is engineered to run entirely within Cloudflare's **Free** tier with **n
 
 ## Behavior When Limits Are Reached (Safe Failure Mode)
 
-1. **D1 / KV Quota Exhaustion**:
-   - The Worker returns `503 Service Unavailable` with JSON `{ error: "...", code: "quota-exceeded" }` without mutating partial state.
-   - Because all client training state is persisted locally in `localStorage` (`gym_state_v1`) and media blobs in browser `IndexedDB` (`opengym-media`), the PWA continues functioning seamlessly offline and syncs automatically when quota resets at 00:00 UTC.
-2. **KV Write Before D1 Metadata Failure (Orphan Prevention)**:
-   - On `PUT /api/media/{hash}`, bytes are validated in memory (hash + magic bytes + MP4 duration), written to `MEDIA_KV`, and then recorded in D1 `media_objects`.
-   - If the D1 insert fails, the Worker immediately deletes the KV key (`ctx.waitUntil` / inline `KV.delete`) and returns `500`/`503` so no orphaned KV blob consumes the 1 GB quota.
-3. **Upload > 24 MiB**:
-   - `mediaLimits` caps `MEDIA_VIDEO_MAX_MB` at `24` MiB on Workers (within KV's 25 MiB limit). Larger files receive a clean `413 media-too-large` JSON response, and the browser preserves the clip locally in IndexedDB.
+1. **D1 / Supabase / Drive Quota Exhaustion**:
+   - D1/storage failures return `503 Service Unavailable` or `507 Insufficient Storage` (Google Drive `storageQuotaExceeded`) with structured JSON errors without mutating partial state.
+   - All workout/exercise client state persists locally in `localStorage` (`gym_state_v1`) and app media blobs in browser `IndexedDB` (`opengym-media`), so the PWA continues operating offline and retries later. Private progress photos remain exclusively in memory and never fall back to local disk/IDB/Cache Storage.
+2. **Supabase Write Before D1 Metadata Failure (Orphan Prevention)**:
+   - On `PUT /api/media/{hash}`, bytes are validated in memory (SHA-256 hash + magic bytes + MP4 duration), uploaded to Supabase Storage (`opengym-media`), and then recorded in D1 `media_objects`.
+   - If the D1 insert fails, the Worker immediately deletes the Supabase object (`kv.delete`) and returns `500`/`503` so no orphaned object consumes Supabase's 1 GB free quota.
+   - Hourly Cron (`sweepAllMedia`) queries only `unreferenced_since IS NOT NULL` rows and bounds work (`maxUsers=25`, `maxDeletes=100` per hourly tick) to stay comfortably within the 10 ms Workers CPU cap.
+3. **Upload > 50 MiB**:
+   - `mediaLimits` caps `MEDIA_VIDEO_MAX_MB` and `SHARE_VIDEO_MAX_MB` at `50` MiB (Supabase Free per-object ceiling). Larger files receive `413 media-too-large`, while the browser keeps local workout media in IndexedDB.
 4. **CPU Limit Protection**:
-   - Body decompression (`gzip`) and JSON parsing enforce the 5 MiB ceiling. Legacy `$scrypt$` hashes from self-hosted imports are verified if within budget or transparently prompted for reset/rehash to `$pbkdf2-sha256$`.
+   - Body decompression (`gzip`) and JSON parsing enforce the `5 MiB` ceiling. New passwords use WebCrypto `PBKDF2-SHA256` (<5 ms CPU); migrated legacy `$scrypt$` (`ln=15,r=8,p=1`, ~45.8 ms CPU measured) can exceed the 10 ms Workers Free limit on first login, so `migrate-data.mjs` flags `legacyScryptUsers` for passkey sign-in, admin reset code, or temporary Workers Paid rehashing.

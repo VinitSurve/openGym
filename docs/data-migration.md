@@ -16,7 +16,7 @@ Self-hosted openGym (`api/server.js`) stores persistent state under `DATA_DIR`:
 | `uploads/<uid>/<hash>.<ext>` (workout/exercise media) | Supabase Storage (`opengym-media`) + D1 | `media/<uid>/<hash>` + `media_objects` (`provider='supabase'`); legacy `dayPhotos` hashes are excluded |
 | `org.json` | Cloudflare D1 | `gyms`, `gym_staff`, `free_trainers`, `gym_memberships`, `grants`, `consents`, `trainer_codes` |
 | `share/<uid>.json` | Cloudflare D1 | `share_log`, `share_inbox`, `share_undo` |
-| `shared/items.json`, `shared/blocklist.json`, `shared/media/*` | D1 + KV | `shared_items`, `shared_blocklist`, `shared_media`, `MEDIA_KV` (`shared:<hash>`) |
+| `shared/items.json`, `shared/blocklist.json`, `shared/media/*` | D1 + Supabase Storage | `shared_items`, `shared_blocklist`, `shared_media`, `opengym-media` (`shared/<hash>`) |
 | `integrations/u-<uid>.json`, `integrations/outbox.json` | Cloudflare D1 | `integrations`, `integration_outbox` |
 | `coach.json` | Cloudflare D1 | `coach_config` |
 | `vapid.json` | Cloudflare D1 | `app_config` (`vapid_public`, `vapid_private`) |
@@ -43,9 +43,9 @@ node scripts/cloudflare/seed-catalogue-hashes.mjs --remote
 `scripts/cloudflare/migrate-data.mjs` never modifies `--source`:
 
 1. Copies `--source` to a timestamped backup directory (`--backup-dir`, or system temp by default).
-2. Validates email uniqueness, filters orphan child rows against valid user IDs, chunks states `> 700 KB`, and checks Workers KV size limits (`<= 24 MiB` per media file).
-3. Imports SQL batches to D1, uploads binary blobs to `MEDIA_KV` with metadata (`{ mime, ext, size }`), and rolls back any KV object if the D1 `media_objects` insert fails.
-4. Runs `PRAGMA foreign_key_check;`, compares destination row counts against source counts, and verifies KV object presence.
+2. Validates email uniqueness, filters orphan child rows against valid user IDs, flags any `legacyScryptUsers` in `reconciliation-report.json`, chunks states `> 60 KB`, and checks Supabase Storage object size limits (`<= 50 MiB` per media file, excluding legacy `dayPhotos`).
+3. Imports SQL batches to D1, uploads binary application/shared media blobs to Supabase Storage (`opengym-media`) when `SUPABASE_SERVICE_ROLE_KEY` is set, and rolls back any uploaded Supabase object if the D1 `media_objects` insert fails.
+4. Runs `PRAGMA foreign_key_check;`, compares destination row counts against source counts, and verifies sampled Supabase Storage objects.
 
 ### Dry-run
 
@@ -71,6 +71,6 @@ node scripts/cloudflare/migrate-data.mjs --source /path/to/data --remote --backu
 
 ## 4. Known Constraints & Edge Cases
 
-- **Legacy media `> 24 MiB`**: Workers KV rejects values above 25 MiB, so `migrate-data.mjs` caps uploads at 24 MiB (`25,165,824` bytes) and logs warnings for any skipped oversized files rather than failing the import.
-- **Passkeys (WebAuthn)**: Passkeys are bound to `RP_ID`. If migrating from a custom domain or `localhost`, users can sign in with their password or use Account -> Recovery / Device Link on the `workers.dev` origin to register a passkey bound to `opengym.<subdomain>.workers.dev`.
-- **Legacy scrypt password hashes**: Imported `$scrypt$...` hashes verify via the Worker's pure-JS `scrypt` verifier on first login and automatically rehash to hardware-accelerated WebCrypto PBKDF2-SHA256 (`100,000` iterations) to stay well within the 10 ms Workers Free CPU limit.
+- **Legacy media `> 50 MiB`**: Supabase Storage Free enforces a `50 MiB` per-object limit (`MEDIA_VIDEO_MAX_MB=50`), so `migrate-data.mjs` skips oversized files with warnings rather than failing the import. Legacy personal `dayPhotos` hashes are excluded from Supabase Storage migration (personal progress photos live exclusively in Google Drive).
+- **Passkeys (WebAuthn)**: Passkeys are bound to `RP_ID`. If migrating from a custom domain or `localhost`, users can sign in with their password or use Account -> Recovery / Device Link on the `workers.dev` or Vercel origin to register a passkey bound to the new origin.
+- **Legacy scrypt password hashes (`$scrypt$v=1$ln=15,r=8,p=1`)**: Imported hashes verify via `node:crypto.scrypt` (`32 MiB`, measured ~45.8 ms CPU locally) and auto-rehash to hardware-accelerated WebCrypto `PBKDF2-SHA256` (`100,000` iterations) on first login. Because Cloudflare Workers Free enforces a `10 ms` CPU limit per invocation, `migrate-data.mjs` records `legacyScryptUsers` in `reconciliation-report.json` without weakening or resetting hashes; affected migrated users can sign in via an existing passkey, redeem an admin one-time reset code (`POST /api/admin/user/reset`), or complete initial rehashing under a temporary Workers Paid window.
