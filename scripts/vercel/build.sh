@@ -7,15 +7,34 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 
 # Vercel excludes /api via .vercelignore so legacy Node endpoints are never deployed as Functions.
-# When /api is absent during a Vercel build, stage only the pure frontend-shared coach-core modules temporarily.
-if [ ! -d "api/coach/core" ]; then
-  if [ ! -d "scripts/vercel/coach-core" ]; then
-    echo "ERROR: Missing both api/coach/core and scripts/vercel/coach-core fallback" >&2
+# Check for required files (not just directory existence, since partial/empty api/coach/core dirs
+# can exist from cache or unpacking). Restore all shared modules temporarily when missing.
+STAGED_COACH_CORE=0
+cleanup_staged_api() {
+  if [ "$STAGED_COACH_CORE" -eq 1 ]; then
+    rm -rf api
+  fi
+}
+trap cleanup_staged_api EXIT
+
+if [ ! -f "api/coach/core/providers.js" ] || [ ! -f "api/coach/core/categories.js" ] || [ ! -f "api/coach/core/starter-plans.js" ]; then
+  if [ ! -f "scripts/vercel/coach-core/providers.js" ] || [ ! -f "scripts/vercel/coach-core/categories.js" ]; then
+    echo "ERROR: Missing both api/coach/core files and scripts/vercel/coach-core fallback" >&2
     exit 1
   fi
-  mkdir -p api/coach
-  cp -r scripts/vercel/coach-core api/coach/core
-  trap 'rm -rf api' EXIT
+  if [ ! -f "api/server.js" ]; then
+    STAGED_COACH_CORE=1
+  fi
+  rm -rf api/coach/core
+  mkdir -p api/coach/core
+  cp -r scripts/vercel/coach-core/. api/coach/core/
+  COACH_CORE_FILES=$(find api/coach/core -type f | wc -l | tr -d ' ')
+  EXPECTED_FILES=$(find scripts/vercel/coach-core -type f | wc -l | tr -d ' ')
+  if [ "$COACH_CORE_FILES" -lt "$EXPECTED_FILES" ] || [ ! -f "api/coach/core/providers.js" ] || [ ! -f "api/coach/core/categories.js" ]; then
+    echo "ERROR: Failed to restore all coach-core modules ($COACH_CORE_FILES/$EXPECTED_FILES)" >&2
+    exit 1
+  fi
+  echo "Temporarily staged ${COACH_CORE_FILES} shared coach-core modules for Vercel static build"
 fi
 
 if [ ! -d "node_modules" ]; then
@@ -51,6 +70,13 @@ mv frontend/dist dist/demo
 
 # 4. Community routines static directory (/routines/)
 node scripts/routines/build.mjs --out dist/routines --origin "${VERCEL_PROJECT_PRODUCTION_URL:+https://$VERCEL_PROJECT_PRODUCTION_URL}"
+
+# Remove temporary coach-core staging before Vercel packages output/functions
+cleanup_staged_api
+if [ -e "dist/api" ]; then
+  echo "ERROR: Legacy api/ unexpectedly present in dist/" >&2
+  exit 1
+fi
 
 COUNT=$(find dist -type f | wc -l | tr -d ' ')
 echo "Vercel dist/ ready: ${COUNT} files (VITE_API_BASE=${VITE_API_BASE:-same-origin})"
