@@ -1736,6 +1736,26 @@ button.whdr-gym{color:var(--acc-ink);cursor:pointer}
 .pcmp-slider:focus-visible{outline:2px solid var(--acc);outline-offset:3px}
 .pcmp-foot{flex:none;padding:8px 16px 12px;display:flex;flex-direction:column;align-items:center;gap:8px}
 .pcmp-foot .seg{width:min(100%,320px)}
+.pp-drive-card{display:flex;flex-direction:column;gap:8px;margin-bottom:12px}
+.pp-drive-card.pp-warn{border:1px solid var(--red)}
+.pp-drive-row{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.pp-drive-note{font-size:var(--fs-footnote);color:var(--txt2);margin-top:2px;line-height:1.4}
+.pp-drive-btn{flex:none}
+.pp-cat-bar{display:flex;flex-wrap:wrap;gap:10px;justify-content:space-between;margin:8px 0 12px}
+.pp-cat-group{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.pp-cat-lbl{font-size:var(--fs-footnote);color:var(--txt2);font-weight:600}
+.pp-cat-pill{border:1px solid var(--sep);background:var(--card);color:var(--txt);border-radius:99px;padding:5px 12px;font:inherit;font-size:var(--fs-footnote);font-weight:600;cursor:pointer}
+.pp-cat-pill.on{background:var(--acc);color:var(--on-acc,#000);border-color:var(--acc)}
+.pp-cam-wrap{position:absolute;inset:0;display:flex;flex-direction:column;background:#000}
+.pp-cam-wrap .mviewer{position:relative;flex:1;min-height:0}
+.pp-cam-catbar{display:flex;justify-content:center;gap:8px;padding:calc(8px + var(--sat)) 12px 8px;background:#000;z-index:2}
+.pp-upload-stage{position:relative;justify-content:center;align-items:center}
+.pp-upload-panel{flex:none;padding:14px 16px calc(18px + var(--sab));background:rgba(0,0,0,.85)}
+.pp-upload-status{font-size:.9rem;margin-bottom:8px;text-align:center}
+.pp-upload-bar{height:6px;border-radius:99px;background:rgba(255,255,255,.18);overflow:hidden}
+.pp-upload-fill{height:100%;background:var(--acc);transition:width .15s linear}
+.pp-drive-foot{flex:none;padding:6px 16px;text-align:center;font-size:var(--fs-caption);color:rgba(255,255,255,.7)}
+.pp-tile-ph{width:100%;height:100%;display:flex;align-items:center;justify-content:center;font-size:var(--fs-caption);color:var(--txt2);background:var(--card2,var(--card))}
 /* The progress-photo camera: the live view with the earlier photo over it (components/PhotoCamera.jsx). */
 .pp-cam-stage{position:relative;flex:1;min-height:0;overflow:hidden;background:#000;display:flex;align-items:center;justify-content:center;container-type:size}
 /* The frame has the shape of the video frame (--r, width over height), as large as fits the stage: the

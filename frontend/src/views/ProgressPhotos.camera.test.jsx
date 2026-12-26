@@ -5,60 +5,187 @@ import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useStore, DEF } from '../store/useStore.js'
 import { useUI } from '../store/useUI.js'
-import { todayISO } from '../lib/format.ts'
 
-const picked = { kind: 'image', hash: 'c'.repeat(64), mime: 'image/jpeg', size: 10, width: 3, height: 4, at: 1 }
-vi.mock('../components/CustomMediaField.jsx', () => ({
-  useMediaPicker: () => ({ pick: async () => picked, busy: false, canAdd: true, showAdd: true }),
-}))
 vi.mock('../components/PhotoCamera.jsx', () => ({
-  default: ({ photos, onTaken, close }) => <button onClick={() => { onTaken(new File(['x'], 'progress.jpg')); close() }}>shoot {photos.length}</button>,
+  default: ({ onTaken, close }) => (
+    <div>
+      <button type="button" onClick={() => {
+        onTaken(new File(['jpeg-bytes'], 'capture.jpg', { type: 'image/jpeg' }))
+        close()
+      }}>
+        shoot-confirm
+      </button>
+    </div>
+  ),
 }))
+
 import ProgressPhotos from './ProgressPhotos.jsx'
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
 
-/* The camera in the gallery (#951): a Take photo button next to Add photos opens it as a full-screen
-   viewer with the photos to choose an overlay from, and what it takes is filed for today. */
-const ref = n => ({ kind: 'image', hash: String(n).padStart(64, '0'), mime: 'image/jpeg', size: 10, width: 3, height: 4, at: 1 })
 let host, root
-const mount = S => {
-  useStore.setState({ S, user: null, ready: true })
-  host = document.createElement('div'); document.body.appendChild(host); root = createRoot(host)
-  act(() => root.render(<MemoryRouter><ProgressPhotos /></MemoryRouter>))
-}
-const button = label => [...host.querySelectorAll('button')].find(b => b.textContent === label)
-beforeEach(() => localStorage.clear())
-afterEach(() => { act(() => root.unmount()); host.remove(); useUI.getState().closeAll?.() })
+let xhrCalls = []
+let xhrResponder = null
 
-describe('Take photo', () => {
-  it('sits next to Add photos', () => {
-    mount({ ...structuredClone(DEF), workouts: [] })
-    const row = button('Take photo').parentElement
-    expect([...row.querySelectorAll('button')].map(b => b.textContent)).toEqual(['Add photos', 'Take photo'])
+class MockXHR {
+  constructor() {
+    this.headers = {}
+    this.upload = {}
+  }
+  open(method, url) {
+    this.method = method
+    this.url = url
+  }
+  setRequestHeader(k, v) {
+    this.headers[k] = v
+  }
+  send(body) {
+    const rec = { method: this.method, url: this.url, headers: { ...this.headers }, body, xhr: this }
+    xhrCalls.push(rec)
+    if (xhrResponder) xhrResponder(rec)
+  }
+}
+
+const flush = async () => {
+  await act(async () => {
+    await new Promise(r => setTimeout(r, 0))
   })
-  it('opens the camera as a full-screen viewer with the photos to pick an overlay from', async () => {
-    mount({ ...structuredClone(DEF), workouts: [{ id: 'w1', d: '2026-10-01', start: 1, entries: [], media: [ref(1), ref(2)] }] })
-    act(() => button('Take photo').click())
+}
+
+const mount = async (online = true) => {
+  Object.defineProperty(navigator, 'onLine', { value: online, configurable: true })
+  globalThis.fetch = vi.fn(async url => {
+    const u = String(url)
+    if (u.startsWith('/api/progress-photos/drive/status')) {
+      return new Response(JSON.stringify({
+        configured: true,
+        connected: true,
+        status: 'connected',
+        googleEmail: 'athlete@gmail.com',
+        folderRoot: 'openGym/Progress Photos/User/u1',
+      }), { status: 200 })
+    }
+    if (u.startsWith('/api/progress-photos')) {
+      return new Response(JSON.stringify({ photos: [] }), { status: 200 })
+    }
+    return new Response('{}', { status: 404 })
+  })
+
+  useStore.setState({ S: { ...structuredClone(DEF), workouts: [] }, user: { id: 'u1', name: 'Athlete' }, ready: true })
+  host = document.createElement('div')
+  document.body.appendChild(host)
+  root = createRoot(host)
+  await act(async () => { root.render(<MemoryRouter><ProgressPhotos /></MemoryRouter>) })
+  await flush()
+}
+
+beforeEach(() => {
+  localStorage.clear()
+  xhrCalls = []
+  xhrResponder = null
+  globalThis.XMLHttpRequest = MockXHR
+  URL.createObjectURL = vi.fn(() => 'blob:temp-preview')
+  URL.revokeObjectURL = vi.fn()
+})
+afterEach(() => {
+  act(() => root?.unmount())
+  host?.remove()
+  useUI.getState().closeAll?.()
+  vi.restoreAllMocks()
+})
+
+const btn = label => [...host.querySelectorAll('button')].find(b => b.textContent === label)
+
+describe('Private Progress Camera -> Google Drive workflow & Privacy', () => {
+  it('captures photo in memory, uploads to /api/progress-photos with selected category, revokes preview URL, and persists nothing locally', async () => {
+    await mount(true)
+    const poseButtons = [...host.querySelectorAll('.pp-cat-group')][0].querySelectorAll('.pp-cat-pill')
+    act(() => { [...poseButtons].find(b => b.textContent === 'Side').click() })
+    act(() => btn('Take photo').click())
+
     const sheet = useUI.getState().sheets.at(-1)
-    expect(sheet.kind).toBe('viewer')
-    const view = document.createElement('div'); document.body.appendChild(view)
+    const view = document.createElement('div')
+    document.body.appendChild(view)
     const r = createRoot(view)
-    act(() => r.render(sheet.render(() => {})))
-    expect(view.textContent).toBe('shoot 2')
-    act(() => r.unmount()); view.remove()
+    act(() => r.render(sheet.render(() => useUI.getState().closeAll())))
+
+    xhrResponder = ({ xhr }) => {
+      xhr.upload.onprogress?.({ lengthComputable: true, loaded: 5, total: 10 })
+      xhr.status = 201
+      xhr.responseText = JSON.stringify({
+        ok: true,
+        photo: {
+          id: 'pp_uploaded01',
+          captureDate: '2026-12-26',
+          capturedAt: Date.now(),
+          category: 'side',
+          size: 10,
+          mime: 'image/jpeg',
+          status: 'uploaded',
+          folderPath: 'openGym/Progress Photos/User/u1/2026/12',
+        },
+      })
+      xhr.onload?.()
+    }
+
+    await act(async () => {
+      [...view.querySelectorAll('button')].find(b => b.textContent === 'shoot-confirm').click()
+    })
+
+    expect(xhrCalls).toHaveLength(1)
+    expect(xhrCalls[0].url).toBe('/api/progress-photos')
+    expect(xhrCalls[0].headers['X-Capture-Category']).toBe('side')
+    expect(xhrCalls[0].headers['X-Idempotency-Key']).toMatch(/^ppk_/)
+    expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:temp-preview')
+    expect(localStorage.length).toBe(0)
+    expect(host.querySelector('input[type="file"]')).toBeNull()
+    expect(host.querySelector('a[download]')).toBeNull()
+
+    act(() => r.unmount())
+    view.remove()
   })
-  it('files what it takes for today', async () => {
-    mount({ ...structuredClone(DEF), workouts: [] })
-    act(() => button('Take photo').click())
-    const view = document.createElement('div'); document.body.appendChild(view)
+
+  it('retains temporary photo in memory on upload failure and retries with the same idempotency key', async () => {
+    await mount(true)
+    act(() => btn('Take photo').click())
+    const sheet = useUI.getState().sheets.at(-1)
+    const view = document.createElement('div')
+    document.body.appendChild(view)
     const r = createRoot(view)
-    act(() => r.render(useUI.getState().sheets.at(-1).render(() => {})))
-    await act(async () => { view.querySelector('button').click() })
-    const S = useStore.getState().S
-    const filed = [...(S.workouts || []).flatMap(w => (w.media || []).map(m => ({ d: w.d, m }))), ...Object.values(S.dayPhotos || {}).filter(p => p.d).map(p => ({ d: p.d, m: p.m }))]
-    expect(filed.map(p => p.d)).toEqual([todayISO()])
-    expect(filed[0].m.hash).toBe(picked.hash)
-    act(() => r.unmount()); view.remove()
+    act(() => r.render(sheet.render(() => useUI.getState().closeAll())))
+
+    // First attempt fails (503 Drive unavailable)
+    xhrResponder = ({ xhr }) => {
+      xhr.status = 503
+      xhr.responseText = JSON.stringify({ error: 'Drive temporarily unavailable', code: 'drive-upstream' })
+      xhr.onload?.()
+    }
+    await act(async () => {
+      [...view.querySelectorAll('button')].find(b => b.textContent === 'shoot-confirm').click()
+    })
+    expect(view.textContent).toContain('Drive temporarily unavailable')
+    const retryBtn = [...view.querySelectorAll('button')].find(b => b.textContent === 'Retry upload')
+    expect(retryBtn).toBeTruthy()
+    const firstIdem = xhrCalls[0].headers['X-Idempotency-Key']
+
+    // Retry succeeds using identical idempotency key
+    xhrResponder = ({ xhr }) => {
+      xhr.status = 201
+      xhr.responseText = JSON.stringify({ ok: true, photo: { id: 'pp_retry_ok', captureDate: '2026-12-26', category: 'front', size: 10, mime: 'image/jpeg', status: 'uploaded' } })
+      xhr.onload?.()
+    }
+    await act(async () => { retryBtn.click() })
+    expect(xhrCalls).toHaveLength(2)
+    expect(xhrCalls[1].headers['X-Idempotency-Key']).toBe(firstIdem)
+    expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:temp-preview')
+
+    act(() => r.unmount())
+    view.remove()
+  })
+
+  it('shows clear offline explanation and blocks camera capture upload when offline', async () => {
+    await mount(false)
+    expect(host.textContent).toContain('You are offline')
+    expect(btn('Take photo').disabled).toBe(true)
   })
 })

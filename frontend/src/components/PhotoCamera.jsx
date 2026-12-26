@@ -18,6 +18,13 @@ import { fmtDate, todayISO } from '../lib/format.ts'
 import { frameToBlob } from '../lib/camera-capture.js'
 import { defaultOverlay, DEFAULT_OPACITY, frameRatio, isMirrored, photoFileName } from '../lib/camera-overlay.js'
 import { useMediaUrl, CustomThumb } from './CustomMedia.jsx'
+import { useProgressPhotoSrc } from '../lib/progress-photos.js'
+
+function CameraOverlayThumb({ p }) {
+  const { url } = useProgressPhotoSrc(p?.m ? null : p)
+  if (p?.m) return <CustomThumb ex={{ custom: true, media: p.m }} />
+  return url ? <img src={url} alt="" draggable={false} /> : null
+}
 import Icon from './Icon.jsx'
 import { Button } from './ui.jsx'
 
@@ -42,7 +49,7 @@ export default function PhotoCamera({ photos, onTaken, close, capture = frameToB
   useEffect(() => { open.current = true; return () => { open.current = false } }, [])
   const [timer, setTimer] = useState(0)                 // seconds the shutter waits before it takes the photo; 0 is off
   const [count, setCount] = useState(null)               // seconds left while the timer runs, else null
-  const overlayUrl = useMediaUrl(overlay ? overlay.m : null).url
+  const overlayUrl = useProgressPhotoSrc(overlay).url
 
   // The camera, again when it is flipped; the stream is stopped whenever it goes.
   useEffect(() => {
@@ -136,7 +143,7 @@ export default function PhotoCamera({ photos, onTaken, close, capture = frameToB
       <button type="button" className={'pp-cam-none' + (!overlay ? ' on' : '')} onClick={() => choose(null)}>{t('None')}</button>
       {photos.slice(0, CHOICES).map(p => <button key={p.key} type="button" className={'pp-cam-pick' + (overlay && overlay.key === p.key ? ' on' : '')}
         aria-label={fmtDate(p.d, true, true)} onClick={() => choose(p)}>
-        <CustomThumb ex={{ custom: true, media: p.m }} />
+        <CameraOverlayThumb p={p} />
         <span className="pp-cam-date" aria-hidden="true">{fmtDate(p.d)}</span>
       </button>)}
     </div>}
