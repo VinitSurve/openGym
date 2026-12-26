@@ -198,3 +198,54 @@ flowchart LR
 
 GitHub is the home of the project. GitLab is a fast-forward-only mirror. Release steps are in
 [APP_STORES.md](APP_STORES.md) and the [changelog](../CHANGELOG.md) format is described at its top.
+
+---
+
+## Cloudflare-Native Architecture (`cloudflare-native-migration`)
+
+On branch `cloudflare-native-migration`, openGym also runs as a zero-cost, serverless Cloudflare-native deployment with no Windows desktop, no custom domain, and no paid Cloudflare plans or R2 subscription:
+
+```mermaid
+flowchart LR
+  subgraph Clients
+    B["Browser / PWA<br/>(sw.js + IndexedDB)"]
+    M["Capacitor Mobile<br/>(Bearer token)"]
+  end
+
+  subgraph Cloudflare["Cloudflare Free Plan (*.workers.dev)"]
+    SA["Workers Static Assets<br/>(frontend/dist + 180 px exercise-media)"]
+    W["Cloudflare Worker<br/>Fetch + 1-min Cron Trigger"]
+    D1[("Cloudflare D1<br/>Relational DB + User State")]
+    KV[("Cloudflare Workers KV<br/>Uploaded Media Blobs <= 24 MiB")]
+  end
+
+  B -- "Static files (0 Worker reqs)" --> SA
+  B -- "HTTPS /api/* (Cookie)" --> W
+  M -- "HTTPS /api/* (Bearer)" --> W
+  W --> D1
+  W --> KV
+  W -. "HTTPS Web Push / OIDC / AI / Webhook" .-> EXT["External HTTPS Services"]
+```
+
+### Feature Inventory & Classification
+
+| Feature / Module | Classification | Cloudflare-Native Implementation |
+|---|---|---|
+| Frontend React 19 + Vite SPA + HashRouter | 1. Directly portable | Built into `dist/`, served via Workers Static Assets |
+| Catalogue exercise media (`180 px`, 13,109 files) | 1. Directly portable | Staged into `dist/exercise-media/` under 20,000 asset limit |
+| PWA (`manifest.json`, `sw.js`, IndexedDB media cache, `sync-merge.ts`) | 1. Directly portable | Preserved verbatim with cache versioning and offline sync queue |
+| Sync conflict resolution (`api/sync-stamps.js`), nudge, queue, wrapped | 1. Directly portable | Imported directly into the Worker |
+| WebAuthn passkeys (`@simplewebauthn/server` v13) | 2. Architectural adaptation | WebCrypto-compatible; challenges & credentials stored in D1 |
+| Session cookies, CSRF, CORS, Bearer tokens | 2. Architectural adaptation | HMAC-SHA256 via WebCrypto; `sv` revocation stored in D1 `users` |
+| User state (`GET/PUT /api/data`, `/api/data/rev`, `/api/nudge-check`) | 2. Architectural adaptation | D1 `user_states` (+ `user_state_chunks` above 750 KB) with optimistic `_rev`/`_wid` |
+| Password auth (`api/password.js`) | 2. Architectural adaptation | PBKDF2-SHA256 (`100k` iterations, `<10 ms` CPU) + legacy scrypt migration via D1 |
+| Rate limiting & lockout (`api/rate-limit.js`) | 2. Architectural adaptation | D1 `rate_limits` table across stateless isolates |
+| Audit log (`api/server.js`) | 2. Architectural adaptation | D1 `audit_log` table with IP masking & retention pruning |
+| Device links, recovery codes, phone pairing, watch relay | 2. Architectural adaptation | D1 tables (`device_links`, `pairings`, `watch_codes`, `watch_links`, `watch_mailboxes`) |
+| Scoped API tokens, Calendar ICS, MCP OAuth 2.1 | 2. Architectural adaptation | D1 tables + WebCrypto + `fetch()` for CIMD |
+| Custom exercise/workout media (`api/media.js`) | 3. Alternative implementation (no R2) | Workers KV (`MEDIA_KV`, <= 24 MiB/object) + D1 `media_objects` metadata + orphan rollback |
+| Web Push (`web-push`) + Rest timers + Reminders | 3. Alternative implementation | Zero-dep WebCrypto RFC 8291/8292 (`fetch()`) + D1 `rest_timers` + 1-min Cron Trigger |
+| AI Coach (`api/coach/*`) | 2. / 5. Partial adaptation | HTTPS providers (Anthropic, OpenAI, Gemini, OpenRouter) + `fixture` via `fetch()` & `waitUntil()`; local CLI spawns (`claude`/`codex` subprocesses) unsupported in Workers |
+| Integrations (`webhook`, `strava`) & Community Library & Trainers | 2. Architectural adaptation | D1 normalized tables + KV for shared media + Cron outbox delivery |
+| OIDC login (`api/oidc/*`) | 4. External credentials | Pure WebCrypto JWKS/PKCE; enabled when `OIDC_ISSUER` & `OIDC_CLIENT_ID` configured |
+| Local Unix socket admin CLI (`admin-socket.js`, `recover.js`) | 5. Unsupported in Workers | Replaced by Wrangler D1 commands and authenticated Admin API |
