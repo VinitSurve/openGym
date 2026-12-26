@@ -249,3 +249,18 @@ flowchart LR
 | Integrations (`webhook`, `strava`) & Community Library & Trainers | 2. Architectural adaptation | D1 normalized tables + KV for shared media + Cron outbox delivery |
 | OIDC login (`api/oidc/*`) | 4. External credentials | Pure WebCrypto JWKS/PKCE; enabled when `OIDC_ISSUER` & `OIDC_CLIENT_ID` configured |
 | Local Unix socket admin CLI (`admin-socket.js`, `recover.js`) | 5. Unsupported in Workers | Replaced by Wrangler D1 commands and authenticated Admin API |
+
+### Static Route & Site Parity Checklist
+
+Comparison between the legacy `main:cloudflare/build.sh` failover bundle (`website/` + `/demo/` + `/routines/`) + self-hosted Node app (`api/server.js`), and the consolidated Cloudflare Workers + Static Assets deployment:
+
+| Route / Capability | Previous Deployment | New Cloudflare Deployment | Notes |
+|---|---|---|---|
+| Authenticated openGym PWA (`/`, `/index.html`, `/sw.js`, `/manifest.json`) | Self-hosted `nginx` + Node `api/server.js` | **Root `/` & `/index.html`** (`200 OK`, `html_handling: none`) | Preserves SW precaching, offline launch, sync |
+| Exercise media catalogue (`/exercise-media/`) | 13,109 180px files in frontend dist | **`/exercise-media/`** (`13,109` 180px files) | Single shared copy under Workers Free 20k cap |
+| Browser Demo (`/demo/`, `/demo/sw.js`) | `dist/demo/` with duplicated media | **`/demo/`** (`VITE_DEMO=1` + `VITE_IMG_BASE=/exercise-media/...`) | Same demo + `X-Frame-Options: SAMEORIGIN` |
+| Community Routines (`/routines/`, `/routines/<slug>/`, `/routines/index.json`) | `dist/routines/` (`scripts/routines/build.mjs`) | **`/routines/`** (21 pages, 13 index entries, 91 stills) | Served directly with clean directory index resolution |
+| Website Landing Page | `/` (`website/index.html`) | **`/site.html`** (`302` from `/site` & `/site/`) | Coexists cleanly with root PWA `/` |
+| Docs, API Ref, About, Brand, Privacy (`docs.html`, `api.html`, `about.html`, `brand.html`, `privacy.html`) | Root `/*.html` | **`/docs.html`, `/api.html`, `/about.html`, `/brand.html`, `/privacy.html`** | Identical static URLs + `styles.css`, `site.js`, `img/*` |
+| Utility / Redirect Pages (`/go/`, `/it/`, `/nfc/`, `/openrouter/`, `/r/`) | Static HTML directories | **Preserved** (`/go/*`, `/it/*`, `/nfc/*`, `/openrouter/*`, `/r/*`) | Directory `index.html` resolution in `worker.js` |
+| Universal Links (`/.well-known/apple-app-site-association`, `assetlinks.json`) | Static `/.well-known/` | **Preserved** via `env.ASSETS` fallback for static GETs | Coexists with MCP OAuth `/.well-known/*` routes |

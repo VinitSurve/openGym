@@ -6,11 +6,14 @@ This guide covers building, configuring, deploying, and maintaining openGym on C
 
 | Resource | Name / ID | Plan |
 |---|---|---|
-| Worker & Cron (`* * * * *`) | `opengym` | Workers Free |
+| Worker & Cron (`* * * * *`) | `opengym` (`production`), `opengym-staging` (`staging`) | Workers Free |
 | Production URL | `https://opengym.survevinit56.workers.dev` | Free `workers.dev` |
+| Staging URL | `https://opengym-staging.survevinit56.workers.dev` | Free `workers.dev` |
 | D1 Database (`DB`) | `opengym-db` (`a6af1566-abdc-4447-9d2a-f025cb2161d7`) | D1 Free (`500 MB`) |
+| Staging D1 (`DB`) | `opengym-staging-db` (`ad54d34e-bf10-44c6-8314-891960869773`) | D1 Free (`500 MB`) |
 | Workers KV (`MEDIA_KV`) | `opengym_media` (`1e55429f1d44495896ef823bcc913443`) | KV Free (`1 GB`) |
-| Static Assets (`ASSETS`) | `./dist` (`run_worker_first: ["/api/*", "/.well-known/*"]`) | Unlimited free static requests |
+| Staging KV (`MEDIA_KV`) | `opengym_media_staging` (`5d2f33e2121a4278a473ef2210f0dedc`) | KV Free (`1 GB`) |
+| Static Assets (`ASSETS`) | `./dist` (`html_handling: none`, `/`, `/demo/`, `/routines/`, docs) | Unlimited free static requests |
 
 ## 2. Reproducible Setup & Redeploy Commands
 
@@ -35,8 +38,15 @@ node scripts/cloudflare/seed-catalogue-hashes.mjs --remote
 node -e 'process.stdout.write(require("node:crypto").randomBytes(32).toString("hex"))' | \
   npx wrangler secret put SERVER_SECRET --env= -c cloudflare/wrangler.jsonc
 
-# 6. Deploy Worker, Static Assets, and 1-minute Cron trigger
+# 6. Deploy Staging first, verify E2E, then deploy Production
+npx wrangler secret put SERVER_SECRET --env staging -c cloudflare/wrangler.jsonc
+npx wrangler d1 migrations apply opengym-staging-db --remote --env staging -c cloudflare/wrangler.jsonc
+node scripts/cloudflare/seed-catalogue-hashes.mjs --remote --env staging
+npx wrangler deploy --env staging -c cloudflare/wrangler.jsonc
+python3 -u scripts/cloudflare/e2e_prod.py --url https://opengym-staging.survevinit56.workers.dev
+
 npx wrangler deploy --env= -c cloudflare/wrangler.jsonc
+python3 -u scripts/cloudflare/e2e_prod.py --url https://opengym.survevinit56.workers.dev
 ```
 
 ## 3. Configuration (`cloudflare/wrangler.jsonc`)

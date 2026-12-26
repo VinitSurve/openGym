@@ -29,7 +29,8 @@ node --test cloudflare/worker.test.mjs
 
 ### Worker Test Coverage (`cloudflare/worker.test.mjs`)
 
-- `/api/health`, `/api/config` (`videoMB` clamped to 24 MiB), and static asset passthrough.
+- `/api/health`, `/api/config` (`videoMB` clamped to 24 MiB), static asset passthrough, `/demo/`, `/routines/`, `/site` -> `/site.html` redirect, and static `/.well-known/` fallback.
+- Fail-closed `SERVER_SECRET` enforcement in `production`/`staging` (missing secret, `< 32` chars, trivial repeated chars -> `503` without writing D1 or leaking values) vs local dev bootstrap.
 - First-user admin/owner registration with PBKDF2-SHA256, non-admin secondary users, RBAC enforcement (`401`/`403`/`200`), and `POST /api/logout/all` `sv` revocation.
 - Legacy `$scrypt$` password hash verification and transparent PBKDF2-SHA256 rehash on login.
 - Plain and `gzip` state pushes (`PUT /api/data`), optimistic `409` conflict handling, `> 750 KB` state chunking roundtrip via `user_state_chunks`, and cross-user isolation (`X-OpenGym-Account` `409`).

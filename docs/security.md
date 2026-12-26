@@ -6,7 +6,7 @@ openGym on Cloudflare preserves the self-hosted security model using WebCrypto p
 
 - **Secret storage**: `SERVER_SECRET` (HMAC session signing + AES-256-GCM integration/token sealing) and optional `VAPID_PRIVATE_KEY` are stored as encrypted Cloudflare Worker secrets (`npx wrangler secret put ...`), never in Git, frontend bundles, `.env`, or plaintext config.
 - **No billing / no R2**: Cloudflare billing is never activated; OAuth scopes used by Wrangler exclude `billing:write`.
-- **Fail-safe D1 bootstrap**: In local dev only (`wrangler dev --local`), if `SERVER_SECRET` is unset, a random 32-byte key is stored in `app_config`; in production, `SERVER_SECRET` is explicitly set via `wrangler secret put`.
+- **Fail-closed production & staging guard**: In `production` and `staging` (or any non-localhost HTTPS origin), `getServerSecret()` strictly requires `env.SERVER_SECRET` (`>= 32` non-trivial characters) and fails closed with HTTP `503 { ok: false, code: 'missing-server-secret' | 'invalid-server-secret' }` if missing, weak, or truncated — it never auto-generates or writes a fallback secret to D1 `app_config`. Local development (`http://localhost:8787` / `ENVIRONMENT=dev`) retains an isolated per-DB `WeakMap` + D1 local dev bootstrap convenience.
 
 ## 2. Authentication, Passkeys & Sessions
 
