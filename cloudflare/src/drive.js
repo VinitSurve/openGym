@@ -43,8 +43,18 @@ export function driveConfig(env, cfg) {
   };
 }
 
-function sanitizeRedirectTarget(raw) {
+function sanitizeRedirectTarget(raw, cfg = null) {
   const s = String(raw || '').trim();
+  if (/^https?:\/\//i.test(s)) {
+    try {
+      const u = new URL(s);
+      const o = u.origin.replace(/\/+$/, '');
+      if (cfg?.allowedOriginSet?.has(o) || o === String(cfg?.origin || '').replace(/\/+$/, '')) {
+        return (o + u.pathname + u.search + u.hash).slice(0, 512);
+      }
+    } catch { /* fall through */ }
+    return '/#/progress-photos';
+  }
   if (!s.startsWith('/') || s.startsWith('//') || s.includes('\\')) return '/#/progress-photos';
   return s.slice(0, 256);
 }
@@ -395,7 +405,7 @@ export function driveRoutes({ db, env, secret, cfg, fetchImpl = fetch }) {
         const text = await req.text();
         if (text) {
           const parsed = JSON.parse(text);
-          if (parsed?.redirectTo) redirectTo = sanitizeRedirectTarget(parsed.redirectTo);
+          if (parsed?.redirectTo) redirectTo = sanitizeRedirectTarget(parsed.redirectTo, cfg);
         }
       } catch { /* optional body */ }
 
@@ -444,7 +454,8 @@ export function driveRoutes({ db, env, secret, cfg, fetchImpl = fetch }) {
       if (!stateRow || stateRow.user_id !== s.user.id || stateRow.expires_at < now) {
         throw new DriveError(400, 'invalid-oauth-state', 'Google Drive authorization state expired or mismatched.');
       }
-      const targetUrl = new URL(cfg.origin + sanitizeRedirectTarget(stateRow.redirect_to));
+      const resolvedRedirect = sanitizeRedirectTarget(stateRow.redirect_to, cfg);
+      const targetUrl = new URL(resolvedRedirect.startsWith('/') ? cfg.origin + resolvedRedirect : resolvedRedirect);
       if (oauthErr || !code) {
         targetUrl.searchParams.set('drive', 'error');
         targetUrl.searchParams.set('reason', oauthErr || 'missing-code');

@@ -1,7 +1,7 @@
 // Backend + WebAuthn helpers (ported from the vanilla app).
 import { t } from './i18n-core.ts'
 import { MOBILE } from './mobile.js'
-import { appBase } from './app-base.js'
+import { appBase, configuredApiBase } from './app-base.js'
 import { nativeFetch, inAndroidApp } from './capacitor-fetch.js'
 
 export const IS_APPLE = /iPhone|iPad|iPod|Macintosh/.test(navigator.userAgent)
@@ -38,6 +38,8 @@ const remoteHeaders = () => Object.assign({}, accessFor(remoteBase), remoteToken
 export const remoteAuth = () => (remoteBase && remoteToken ? { base: remoteBase, headers: remoteHeaders() } : null)
 
 export { appBase }
+const envApiBase = () => configuredApiBase()
+const webCreds = () => (!remoteBase && envApiBase() ? 'include' : undefined)
 
 // How long one request may take before it counts as no answer at all. A black-holed connection
 // (captive portal, half-open socket, a phone between two networks) never settles on its own, and
@@ -69,9 +71,11 @@ export async function api(path, opts) {
   const headers = Object.assign({ 'Content-Type': 'application/json' }, init.headers, remoteHeaders())
   // A paired phone has an absolute base of its own; everyone else is relative to where the app
   // is served, so a subpath deployment reaches its own API instead of the proxy's root.
-  const url = remoteBase ? remoteBase + path : appBase().replace(/\/$/, '') + path
+  const base = remoteBase || envApiBase() || appBase().replace(/\/$/, '')
+  const url = base + path
+  const creds = webCreds()
   const ms = timeout != null ? timeout : (init.method || 'GET').toUpperCase() === 'GET' ? TIMEOUT_GET_MS : TIMEOUT_MS
-  return request(url, Object.assign({}, init, { headers }), ms)
+  return request(url, Object.assign({}, creds ? { credentials: creds } : {}, init, { headers }), ms)
 }
 
 // One exchange, bounded by `ms`. No status on the timeout, like a fetch that failed outright: to
@@ -175,7 +179,7 @@ export function beacon(path, body) {
    base api() uses and carry the paired phone's Bearer token the same way (the server's CORS
    answer allows it for GET and PUT); both refuse to run on a phone without a server, like api(). */
 
-const mediaUrl = path => (remoteBase ? remoteBase + path : appBase().replace(/\/$/, '') + path)
+const mediaUrl = path => (remoteBase || envApiBase() || appBase().replace(/\/$/, '')) + path
 const mediaHeaders = remoteHeaders
 const notPaired = () => failure(t('This phone is not connected to a server.'), 'not-paired', 0)
 const timedOut = () => failure(t('The server did not answer in time.'), 'timeout')
@@ -205,7 +209,8 @@ export async function apiBlob(path, { expectSize, idleMs = 30000, fetchImpl = gl
   const orStall = p => { p.catch(() => {}); return Promise.race([p, stall]) }
   arm()
   try {
-    const r = await orStall(fetchImpl(mediaUrl(path), { headers: mediaHeaders(), cache: 'no-store', ...(ctl ? { signal: ctl.signal } : {}) }))
+    const creds = webCreds()
+    const r = await orStall(fetchImpl(mediaUrl(path), { headers: mediaHeaders(), cache: 'no-store', ...(creds ? { credentials: creds } : {}), ...(ctl ? { signal: ctl.signal } : {}) }))
     if (!r.ok) {
       let body = null
       try { body = await r.json() } catch { /* not JSON: a proxy's page */ }
@@ -248,6 +253,7 @@ export function apiUpload(path, blob, mime, { onProgress, idleMs = 60000, XHR = 
   if (MOBILE && !remoteBase) return Promise.reject(notPaired())
   return new Promise((resolve, reject) => {
     const xhr = new XHR()
+    if (webCreds()) xhr.withCredentials = true
     let timer = null
     let idle = false
     const arm = () => { clearTimeout(timer); timer = setTimeout(() => { idle = true; xhr.abort() }, idleMs) }

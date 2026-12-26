@@ -239,11 +239,12 @@ async function fetchStaticAsset(request, env) {
 
 export default {
   async fetch(request, env, ctx) {
-    if (request.method === 'OPTIONS') return handleOptions(request);
+    const cfg = buildConfig(env, request.url);
+    if (request.method === 'OPTIONS') return handleOptions(request, cfg);
     const url = new URL(request.url);
     if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/.well-known/')) {
       const res = await handleApi(request, env, ctx);
-      return withCors(request, res);
+      return withCors(request, res, cfg);
     }
     return fetchStaticAsset(request, env);
   },

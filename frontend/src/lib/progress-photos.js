@@ -2,6 +2,10 @@
 // Strict privacy: never persists captured blobs or previews to IndexedDB, localStorage, filesystem, or Cache Storage.
 import { useEffect, useState } from 'react';
 import { useMediaUrl } from '../components/CustomMedia.jsx';
+import { configuredApiBase } from './app-base.js';
+
+const apiUrl = path => configuredApiBase() + path;
+const fetchCreds = () => (configuredApiBase() ? 'include' : 'same-origin');
 
 export const PROGRESS_CATEGORIES = [
   { id: 'front', label: 'Front' },
@@ -28,8 +32,8 @@ export function newIdempotencyKey() {
 }
 
 async function apiJson(url, opts = {}) {
-  const res = await fetch(url, {
-    credentials: 'same-origin',
+  const res = await fetch(apiUrl(url), {
+    credentials: fetchCreds(),
     cache: 'no-store',
     ...opts,
   });
@@ -49,11 +53,14 @@ export function fetchDriveStatus() {
   return apiJson('/api/progress-photos/drive/status');
 }
 
-export function requestDriveConnect(redirectTo = '/#/progress-photos') {
+export function requestDriveConnect(redirectTo) {
+  const target = redirectTo || (configuredApiBase() && typeof window !== 'undefined'
+    ? `${window.location.origin}/#/progress-photos`
+    : '/#/progress-photos');
   return apiJson('/api/progress-photos/drive/connect', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ redirectTo }),
+    body: JSON.stringify({ redirectTo: target }),
   });
 }
 
@@ -110,7 +117,7 @@ export function uploadProgressPhoto({
   }
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
-    xhr.open('POST', '/api/progress-photos', true);
+    xhr.open('POST', apiUrl('/api/progress-photos'), true);
     xhr.withCredentials = true;
     xhr.setRequestHeader('Content-Type', blob.type || 'image/jpeg');
     xhr.setRequestHeader('X-Capture-Category', String(category || 'front'));
@@ -172,8 +179,8 @@ export function useProgressPhotoSrc(photo) {
     let objUrl = null;
     setState({ url: null, status: 'loading' });
 
-    fetch(`/api/progress-photos/${encodeURIComponent(photo.id)}/content`, {
-      credentials: 'same-origin',
+    fetch(apiUrl(`/api/progress-photos/${encodeURIComponent(photo.id)}/content`), {
+      credentials: fetchCreds(),
       cache: 'no-store',
       signal: ac.signal,
     })

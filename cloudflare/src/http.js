@@ -27,18 +27,30 @@ export function json(status, obj, extraHeaders = {}) {
   return new Response(JSON.stringify(obj), { status, headers });
 }
 
-export function withCors(request, response) {
+const normOrigin = v => String(v || '').trim().replace(/\/+$/, '');
+
+function isAllowedOrigin(cfg, origin) {
+  const clean = normOrigin(origin);
+  if (!clean) return false;
+  if (cfg?.allowedOriginSet) return cfg.allowedOriginSet.has(clean);
+  return clean === normOrigin(cfg?.origin);
+}
+
+export function withCors(request, response, cfg = null) {
   const origin = request.headers.get('origin');
   if (!origin) return response;
   const h = new Headers(response.headers);
   h.set('Access-Control-Allow-Origin', origin);
+  if (!cfg || isAllowedOrigin(cfg, origin)) {
+    h.set('Access-Control-Allow-Credentials', 'true');
+  }
   h.append('Vary', 'Origin');
   return new Response(response.body, { status: response.status, statusText: response.statusText, headers: h });
 }
 
 const APP_ORIGINS = new Set(['https://localhost', 'capacitor://localhost', 'http://localhost']);
 
-export function handleOptions(request) {
+export function handleOptions(request, cfg = null) {
   const origin = request.headers.get('origin') || '';
   const pna = String(request.headers.get('access-control-request-private-network') || '').toLowerCase() === 'true'
     && APP_ORIGINS.has(origin);
@@ -46,7 +58,11 @@ export function handleOptions(request) {
     'Access-Control-Allow-Methods': 'GET,POST,PUT,PATCH,DELETE,OPTIONS',
     'Access-Control-Allow-Headers': 'Content-Type, Authorization, CF-Access-Client-Id, CF-Access-Client-Secret, X-OpenGym-Account, If-Match, Content-Encoding, X-Capture-Date, X-Capture-Category, X-Idempotency-Key, X-Captured-At, X-Photo-Width, X-Photo-Height, X-Photo-Note',
     'Access-Control-Max-Age': '86400',
-    ...(origin ? { 'Access-Control-Allow-Origin': origin, Vary: 'Origin' } : {}),
+    ...(origin ? {
+      'Access-Control-Allow-Origin': origin,
+      Vary: 'Origin',
+      ...(!cfg || isAllowedOrigin(cfg, origin) ? { 'Access-Control-Allow-Credentials': 'true' } : {}),
+    } : {}),
     ...(pna ? { 'Access-Control-Allow-Private-Network': 'true' } : {}),
   };
   return new Response(null, { status: 204, headers });
@@ -186,11 +202,16 @@ export function csrfOk(request, key, cfg, bearerValid) {
   if (request.method === 'GET' || request.method === 'HEAD' || request.method === 'OPTIONS') return true;
   if (CSRF_EXEMPT.has(key)) return true;
   if (!PASSKEY_ROUTES.has(key) && !SIGN_IN_ROUTES.has(key) && bearerValid) return true;
-  const site = request.headers.get('sec-fetch-site');
-  if (site) return site === 'same-origin' || site === 'none';
   const origin = request.headers.get('origin');
-  if (!origin) return true;
-  return origin.replace(/\/+$/, '') === cfg.origin.replace(/\/+$/, '');
+  const cleanOrigin = normOrigin(origin);
+  const originAllowed = !cleanOrigin || isAllowedOrigin(cfg, cleanOrigin);
+  const site = request.headers.get('sec-fetch-site');
+  if (site) {
+    if (site === 'same-origin' || site === 'none') return originAllowed;
+    if (site === 'cross-site' || site === 'same-site') return Boolean(cleanOrigin && originAllowed);
+    return false;
+  }
+  return originAllowed;
 }
 
 /* ---------- IP Address Handling ---------- */

@@ -46,6 +46,14 @@ const verifyAnswer = (e, cfg) => ({
   ...(isMisconfigured(e) ? { code: 'origin-mismatch', expected: cfg.origin } : {}),
 });
 
+function rpIdForRequest(request, cfg) {
+  const origin = String(request?.headers?.get('origin') || '').trim().replace(/\/+$/, '');
+  if (origin && cfg?.allowedOriginSet?.has(origin)) {
+    try { return new URL(origin).hostname; } catch { /* ignore */ }
+  }
+  return cfg.rpId;
+}
+
 const tooMany = secs => json(429, { error: 'too many attempts, try again later', code: 'locked', retryAfter: secs }, { 'Retry-After': String(secs) });
 
 const hashLinkCode = code => sha256Hex('opengym-link:' + cleanCodeText(code));
@@ -180,8 +188,8 @@ async function passkeyStepUp(db, cfg, user, body) {
     const v = await verifyAuthenticationResponse({
       response: body.credential,
       expectedChallenge: c.challenge,
-      expectedOrigin: cfg.origin,
-      expectedRPID: cfg.rpId,
+      expectedOrigin: cfg.allowedOrigins || cfg.origin,
+      expectedRPID: cfg.allowedRpIds || cfg.rpId,
       requireUserVerification: false,
       credential: {
         id: cred.id,
@@ -273,11 +281,11 @@ async function findDeviceLink(db, code, now = Date.now()) {
   return row;
 }
 
-async function moreOptions(db, cfg, user) {
+async function moreOptions(db, cfg, user, request = null) {
   const { results } = await db.prepare('SELECT id, transports_json FROM passkeys WHERE user_id = ?').bind(user.id).all();
   return generateRegistrationOptions({
     rpName: cfg.rpName,
-    rpID: cfg.rpId,
+    rpID: rpIdForRequest(request, cfg),
     userID: enc.encode(user.id),
     userName: user.name,
     userDisplayName: user.name,
@@ -293,8 +301,8 @@ async function newPasskey(db, request, cfg, c, body, ev, user) {
     verification = await verifyRegistrationResponse({
       response: body.credential,
       expectedChallenge: c.challenge,
-      expectedOrigin: cfg.origin,
-      expectedRPID: cfg.rpId,
+      expectedOrigin: cfg.allowedOrigins || cfg.origin,
+      expectedRPID: cfg.allowedRpIds || cfg.rpId,
       requireUserVerification: false,
     });
   } catch (e) {
@@ -406,7 +414,7 @@ export function authRoutes({ db, kv, secret, cfg }) {
       const uid = randomBase64Url(12);
       const options = await generateRegistrationOptions({
         rpName: cfg.rpName,
-        rpID: cfg.rpId,
+        rpID: rpIdForRequest(request, cfg),
         userID: enc.encode(uid),
         userName: name,
         userDisplayName: name,
@@ -482,9 +490,9 @@ export function authRoutes({ db, kv, secret, cfg }) {
       return json(200, { user: publicUser(user, cfg, user.owner) }, { 'Set-Cookie': await sessionCookie(user, secret, cfg) });
     },
 
-    'POST /api/login/options': async () => {
+    'POST /api/login/options': async request => {
       const options = await generateAuthenticationOptions({
-        rpID: cfg.rpId,
+        rpID: rpIdForRequest(request, cfg),
         userVerification: 'preferred',
         allowCredentials: [],
       });
@@ -659,7 +667,7 @@ export function authRoutes({ db, kv, secret, cfg }) {
       if (p.error) return p.error;
       const fresh = await sessionOf(request, db, secret, cfg);
       if (!fresh || fresh.user.id !== s.user.id) return json(401, { error: 'not signed in' });
-      const options = await moreOptions(db, cfg, s.user);
+      const options = await moreOptions(db, cfg, s.user, request);
       const cid = await putChallenge(db, {
         challenge: options.challenge,
         uid: s.user.id,
@@ -779,7 +787,7 @@ export function authRoutes({ db, kv, secret, cfg }) {
         return json(400, LINK_INVALID);
       }
       if (link.kind !== 'recovery' && (await passkeyCount(db, user.id)) >= MAX_PASSKEYS) return json(409, LIMIT);
-      const options = await moreOptions(db, cfg, user);
+      const options = await moreOptions(db, cfg, user, request);
       const cid = await putChallenge(db, { challenge: options.challenge, uid: user.id, kind: 'link', lh: link.hash });
       return json(200, { cid, options, id: user.id, name: user.name, ...(link.kind === 'recovery' ? { recovery: true } : {}) });
     },

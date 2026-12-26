@@ -30,3 +30,17 @@ export function appBase(loc = typeof location !== 'undefined' ? location : null)
   if (new URL(base, PROBE).origin !== PROBE) throw new Error('Refusing an API base that points at another site: ' + JSON.stringify(base))
   return base
 }
+
+/** Optional external Worker API origin when hosting frontend separately (e.g. Vercel PWA -> Cloudflare Worker). */
+export function configuredApiBase() {
+  try {
+    const raw = typeof import.meta !== 'undefined' && import.meta.env ? import.meta.env.VITE_API_BASE : ''
+    const trimmed = String(raw || '').trim().replace(/\/+$/, '')
+    if (!trimmed) return ''
+    const u = new URL(trimmed)
+    if (u.protocol === 'https:' || (u.protocol === 'http:' && /^(localhost|127\.0\.0\.1|\[::1\])$/i.test(u.hostname))) {
+      return u.origin
+    }
+  } catch { /* ignore invalid base */ }
+  return ''
+}

@@ -468,7 +468,7 @@ export default function ProgressPhotos() {
 
   const handleConnectDrive = async () => {
     try {
-      const { authUrl } = await requestDriveConnect('/#/progress-photos')
+      const { authUrl } = await requestDriveConnect()
       window.location.assign(authUrl)
     } catch (e) {
       toast(e?.message || t('Could not start Google Drive connection'))

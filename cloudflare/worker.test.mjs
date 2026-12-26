@@ -939,4 +939,63 @@ describe('Cloudflare Worker integration & security', () => {
     assert.equal(discRes.status, 200);
     assert.equal(driveState.revokedTokens.length, 1);
   });
+
+  it('supports allowlisted cross-origin Vercel frontend (CORS credentials, SameSite=None cookie, CSRF, and Drive OAuth redirect back)', async () => {
+    const VERCEL_ORIGIN = 'https://opengym-preview.vercel.app';
+    const xEnv = makeEnv({
+      ALLOWED_ORIGINS: VERCEL_ORIGIN,
+      GOOGLE_CLIENT_ID: 'client-id-test.apps.googleusercontent.com',
+      GOOGLE_CLIENT_SECRET: 'super-secret-oauth-client-secret',
+      __driveFetch: async url => {
+        const u = new URL(url);
+        if (u.pathname === '/token') {
+          return new Response(JSON.stringify({ access_token: 'ya29.vc', refresh_token: '1//vc', expires_in: 3600 }), { status: 200 });
+        }
+        return new Response(JSON.stringify({ user: { emailAddress: 'v@gmail.com', permissionId: 'gp_1' } }), { status: 200 });
+      },
+    });
+
+    // Allowed cross-origin preflight & signup sets SameSite=None + Allow-Credentials: true
+    const optAllowed = await call(xEnv, 'OPTIONS', '/api/data', {
+      headers: { Origin: VERCEL_ORIGIN },
+    });
+    assert.equal(optAllowed.status, 204);
+    assert.equal(optAllowed.headers.get('access-control-allow-origin'), VERCEL_ORIGIN);
+    assert.equal(optAllowed.headers.get('access-control-allow-credentials'), 'true');
+
+    const reg = await call(xEnv, 'POST', '/api/register/password', {
+      headers: { Origin: VERCEL_ORIGIN, 'Sec-Fetch-Site': 'cross-site' },
+      body: { name: 'VercelUser', password: 'strong-password-123' },
+    });
+    assert.equal(reg.status, 200);
+    assert.ok((reg.headers.get('set-cookie') || '').includes('SameSite=None'));
+    assert.equal(reg.headers.get('access-control-allow-credentials'), 'true');
+    const vcCookie = cookieFrom(reg);
+
+    // Unlisted cross-origin write must still be rejected with 403 and no Allow-Credentials
+    const evilOpt = await call(xEnv, 'OPTIONS', '/api/data', {
+      headers: { Origin: 'https://evil.example' },
+    });
+    assert.equal(evilOpt.headers.get('access-control-allow-credentials'), null);
+    const evilWrite = await call(xEnv, 'PUT', '/api/data', {
+      cookie: vcCookie,
+      headers: { Origin: 'https://evil.example', 'Sec-Fetch-Site': 'cross-site' },
+      body: { baseRev: 0, state: { workouts: [] } },
+    });
+    assert.equal(evilWrite.status, 403);
+
+    // Drive OAuth connect & callback redirect cleanly back to allowlisted Vercel origin
+    const conn = await call(xEnv, 'POST', '/api/progress-photos/drive/connect', {
+      cookie: vcCookie,
+      headers: { Origin: VERCEL_ORIGIN, 'Sec-Fetch-Site': 'cross-site' },
+      body: { redirectTo: `${VERCEL_ORIGIN}/#/progress-photos` },
+    });
+    assert.equal(conn.status, 200);
+    const stateParam = new URL((await conn.json()).authUrl).searchParams.get('state');
+    const cb = await call(xEnv, 'GET', `/api/progress-photos/drive/callback?state=${encodeURIComponent(stateParam)}&code=vc1`, {
+      cookie: vcCookie,
+    });
+    assert.equal(cb.status, 302);
+    assert.ok(cb.headers.get('location').startsWith(`${VERCEL_ORIGIN}/`), `Expected redirect back to Vercel, got ${cb.headers.get('location')}`);
+  });
 });

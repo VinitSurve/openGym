@@ -2,18 +2,19 @@
 // (api/oidc/); in a browser this only leaves for /api/oidc/start and reads what the callback
 // put in the address bar on the way back. The phone app's own flow is in lib/oidc-app.js.
 import { t } from './i18n-core.ts'
-import { appBase } from './app-base.js'
+import { appBase, configuredApiBase } from './app-base.js'
 
 export const oidcOn = config => !!config?.oidc
 export const oidcOnly = config => !!config?.oidc?.only
 export const oidcLabel = config => String(config?.oidc?.label || 'SSO')
 
 // The route, relative to wherever the app is served (a subpath install included).
-export const startUrl = (mode = 'web') => appBase() + 'api/oidc/start' + (mode === 'web' ? '' : '?mode=' + encodeURIComponent(mode))
+const oidcBase = () => (configuredApiBase() ? configuredApiBase() + '/' : appBase())
+export const startUrl = (mode = 'web') => oidcBase() + 'api/oidc/start' + (mode === 'web' ? '' : '?mode=' + encodeURIComponent(mode))
 
 /** Leaves for the provider. `mode`: 'web', 'reauth' (confirm it is you), or a link URL from the server. */
 export function startWebSignIn(mode = 'web', go = url => window.location.assign(url)) {
-  go(mode.startsWith('/api/') ? appBase() + mode.slice(1) : startUrl(mode))
+  go(mode.startsWith('/api/') ? oidcBase() + mode.slice(1) : startUrl(mode))
 }
 
 // What the last trip to the provider came back with, read once at boot and kept for the screen

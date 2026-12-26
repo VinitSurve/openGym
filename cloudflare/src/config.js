@@ -119,6 +119,20 @@ export async function getVapidKeys(env, db) {
   return cachedVapid;
 }
 
+function parseAllowedOrigins(env, primaryOrigin) {
+  const seen = new Set([primaryOrigin]);
+  const raw = String(env?.ALLOWED_ORIGINS || '').split(/[\s,]+/).map(s => s.trim()).filter(Boolean);
+  for (const item of raw) {
+    try {
+      const u = new URL(item);
+      if (u.protocol === 'https:' || (u.protocol === 'http:' && /^(localhost|127\.0\.0\.1|\[::1\])$/i.test(u.hostname))) {
+        seen.add(u.origin.replace(/\/+$/, ''));
+      }
+    } catch { /* ignore invalid origin */ }
+  }
+  return [...seen];
+}
+
 export function buildConfig(env, requestUrl) {
   const u = requestUrl ? new URL(requestUrl) : new URL('http://localhost:8787');
   const origin = (env.ORIGIN ? String(env.ORIGIN).trim() : u.origin).replace(/\/+$/, '');
@@ -127,6 +141,12 @@ export function buildConfig(env, requestUrl) {
   const appBase = basePathRaw && !basePathRaw.startsWith('/') ? '/' + basePathRaw : basePathRaw;
   const appOrigin = origin + appBase;
   const secure = /^https:/i.test(origin);
+  const allowedOrigins = parseAllowedOrigins(env, origin);
+  const allowedOriginSet = new Set(allowedOrigins);
+  const allowedRpIds = [...new Set([rpId, ...allowedOrigins.map(o => new URL(o).hostname)])];
+  const crossOriginFrontend = allowedOrigins.length > 1;
+  const ssRaw = String(env.SESSION_SAMESITE || '').trim().toLowerCase();
+  const sameSite = ssRaw === 'strict' ? 'Strict' : (ssRaw === 'none' || (crossOriginFrontend && secure)) ? 'None' : 'Lax';
   const adminUids = String(env.ADMIN_UIDS || '').split(',').map(s => s.trim()).filter(Boolean);
   const defaultLangRaw = String(env.DEFAULT_LANG || '').trim();
   const defaultLang = /^[A-Za-z]{2,3}([-_][A-Za-z0-9]{2,8})?$/.test(defaultLangRaw) ? defaultLangRaw : '';
@@ -135,12 +155,16 @@ export function buildConfig(env, requestUrl) {
 
   return {
     origin,
+    allowedOrigins,
+    allowedOriginSet,
+    allowedRpIds,
+    crossOriginFrontend,
     rpId,
     rpName: String(env.RP_NAME || 'openGym'),
     appBase,
     appOrigin,
     secure,
-    sameSite: /^strict$/i.test(String(env.SESSION_SAMESITE || '')) ? 'Strict' : 'Lax',
+    sameSite,
     sessionDays: Math.max(1, +(env.SESSION_DAYS || 90) || 90),
     adminUids,
     inviteOnly: yes(env.INVITE_ONLY, false),
