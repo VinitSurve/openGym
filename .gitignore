@@ -58,3 +58,5 @@ frontend/ios/App/WatchCore/.build/
 .dev.vars
 backups/
 .taste-skill/
+client_secret*.json
+*.apps.googleusercontent.com.json
