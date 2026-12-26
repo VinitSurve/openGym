@@ -380,7 +380,7 @@ async function strikeAddress(db, request, cfg, kind) {
   if (lock) await audit(db, request, cfg, 'auth.throttled', { ok: false, msg: kind });
 }
 
-export function authRoutes({ db, kv, secret, cfg }) {
+export function authRoutes({ db, kv, secret, cfg, env = null, fetchImpl = fetch }) {
   const oidcOnlyRefused = user => {
     if (!cfg.oidc.enabled || !cfg.oidc.only || (user && isAdmin(user, cfg))) return null;
     return json(403, { error: `sign in with ${cfg.oidc.label} instead`, code: 'oidc-only' });
@@ -601,7 +601,7 @@ export function authRoutes({ db, kv, secret, cfg }) {
       if (await lastAdminLeaving(db, cfg, user)) {
         return json(409, { error: 'the last admin cannot leave while other profiles remain', code: 'last-admin' });
       }
-      await removeAccount(db, kv, user.id);
+      await removeAccount(db, kv, user.id, { env, secret, cfg, fetchImpl });
       await audit(db, request, cfg, 'auth.account.delete', { user, msg: proof });
       return json(200, { ok: true }, { 'Set-Cookie': clearCookie(cfg) });
     },

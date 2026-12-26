@@ -142,14 +142,14 @@ async function handleApi(request, env, ctx) {
       });
     },
 
-    ...authRoutes({ db, kv, secret, cfg }),
+    ...authRoutes({ db, kv, secret, cfg, env, fetchImpl: env?.__driveFetch || fetch }),
     ...oidcRoutes({ db, secret, cfg }),
     ...dataRoutes({ db, secret, cfg, onAfterWrite }),
     ...tokenRoutes({ db, secret, cfg, onAfterWrite }),
     ...mediaRoutes({ db, kv, secret, cfg }),
     ...driveRoutes({ db, env, secret, cfg, fetchImpl: env?.__driveFetch || fetch }),
     ...pushRoutes({ db, env, secret, cfg }),
-    ...adminRoutes({ db, kv, secret, cfg }),
+    ...adminRoutes({ db, kv, secret, cfg, env, fetchImpl: env?.__driveFetch || fetch }),
     ...watchRoutes({ db, secret, cfg }),
     ...integrationRoutes({ db, env, secret, cfg }),
     ...libraryRoutes({ db, kv, secret, cfg }),

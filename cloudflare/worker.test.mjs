@@ -1094,5 +1094,81 @@ describe('Cloudflare Worker integration & security', () => {
     const vcConn = await xEnv.DB.prepare('SELECT * FROM drive_connections WHERE user_id = ?').bind(vcUser.id).first();
     assert.equal(vcConn?.status, 'connected');
     assert.equal(vcConn?.google_email, 'v@gmail.com');
+
+    // Cross-origin push subscription update from Vercel origin succeeds with session cookie
+    const subRes = await call(xEnv, 'POST', '/api/push/subscribe', {
+      cookie: vcCookie,
+      headers: { Origin: VERCEL_ORIGIN, 'Sec-Fetch-Site': 'cross-site' },
+      body: {
+        subscription: { endpoint: 'https://fcm.googleapis.com/fcm/send/e2e_test_ep', keys: { p256dh: 'p2', auth: 'a2' } },
+        deviceId: 'dev_vercel_1234',
+      },
+    });
+    assert.equal(subRes.status, 200);
+    assert.equal(subRes.headers.get('access-control-allow-credentials'), 'true');
+  });
+
+  it('revokes Google Drive OAuth on account deletion and handles expired tokens or network failures safely', async () => {
+    for (const mode of ['success', 'expired', 'network-error']) {
+      const revokeCalls = [];
+      const env = makeEnv({
+        GOOGLE_CLIENT_ID: 'client-id-test.apps.googleusercontent.com',
+        GOOGLE_CLIENT_SECRET: 'super-secret-oauth-client-secret',
+        __driveFetch: async (url, init) => {
+          const u = new URL(url);
+          if (u.pathname === '/token') {
+            return new Response(JSON.stringify({ access_token: 'ya29.del', refresh_token: `1//refresh_${mode}`, expires_in: 3600 }), { status: 200 });
+          }
+          if (u.hostname === 'www.googleapis.com' && u.pathname === '/drive/v3/about') {
+            return new Response(JSON.stringify({ user: { emailAddress: `${mode}@gmail.com`, permissionId: `gp_${mode}` } }), { status: 200 });
+          }
+          if (u.hostname === 'oauth2.googleapis.com' && u.pathname === '/revoke') {
+            revokeCalls.push(String(init?.body || ''));
+            if (mode === 'network-error') throw new TypeError('simulated revoke network failure');
+            if (mode === 'expired') return new Response(JSON.stringify({ error: 'invalid_token' }), { status: 400 });
+            return new Response('', { status: 200 });
+          }
+          return new Response('unexpected', { status: 500 });
+        },
+      });
+
+      const ownerReg = await call(env, 'POST', '/api/register/password', {
+        body: { name: 'KeepOwner', password: 'strong-password-123' },
+      });
+      assert.equal(ownerReg.status, 200);
+
+      const memberReg = await call(env, 'POST', '/api/register/password', {
+        body: { name: `DeleteUser_${mode}`, password: 'strong-password-456' },
+      });
+      assert.equal(memberReg.status, 200);
+      const memberCookie = cookieFrom(memberReg);
+      const { user: memberUser } = await memberReg.json();
+
+      // Connect Drive for synthetic member account
+      const conn = await call(env, 'POST', '/api/progress-photos/drive/connect', { cookie: memberCookie });
+      const state = new URL((await conn.json()).authUrl).searchParams.get('state');
+      const cb = await call(env, 'GET', `/api/progress-photos/drive/callback?state=${encodeURIComponent(state)}&code=c_${mode}`);
+      assert.equal(cb.status, 302);
+      assert.ok(await env.DB.prepare('SELECT user_id FROM drive_connections WHERE user_id = ?').bind(memberUser.id).first());
+
+      // Seed a progress_photos metadata row to ensure cascading cleanup
+      const now = Date.now();
+      await env.DB.prepare(
+        'INSERT INTO progress_photos (id, user_id, idempotency_key, drive_file_id, drive_folder_id, folder_path, capture_date, captured_at, category, size, mime, status, created_at, updated_at) ' +
+        'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+      ).bind(`pp_${mode}_1234`, memberUser.id, `idem_${mode}`, 'dfile_1', 'dfld_1', 'openGym/Progress Photos/User/x/2026/12', '2026-12-26', now, 'front', 100, 'image/png', 'uploaded', now, now).run();
+
+      // Delete the synthetic account via password step-up
+      const del = await call(env, 'POST', '/api/account/delete', {
+        cookie: memberCookie,
+        body: { name: `DeleteUser_${mode}`, current: 'strong-password-456' },
+      });
+      assert.equal(del.status, 200, `Account delete failed in mode=${mode}`);
+      assert.equal(revokeCalls.length, 1, `Expected /revoke call in mode=${mode}`);
+      assert.ok(revokeCalls[0].includes(encodeURIComponent(`1//refresh_${mode}`)));
+      assert.equal(await env.DB.prepare('SELECT * FROM users WHERE id = ?').bind(memberUser.id).first(), null);
+      assert.equal(await env.DB.prepare('SELECT * FROM drive_connections WHERE user_id = ?').bind(memberUser.id).first(), null);
+      assert.equal(await env.DB.prepare('SELECT * FROM progress_photos WHERE user_id = ?').bind(memberUser.id).first(), null);
+    }
   });
 });

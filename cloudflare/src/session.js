@@ -1,6 +1,7 @@
 // Session verification, cookie creation, admin/owner resolution, and account deletion on D1.
 import { hmacSign, hmacVerify } from './crypto.js';
 import { cookieToken, json } from './http.js';
+import { disconnectUserDrive } from './drive.js';
 
 export const userRowToObj = row => {
   if (!row) return null;
@@ -136,8 +137,18 @@ export async function requireOwner(request, db, secret, cfg, auditFn) {
   return r;
 }
 
-export async function removeAccount(db, kv, uid) {
-  // Fetch KV media keys before cascading delete removes media_objects rows.
+export async function removeAccount(db, kv, uid, { env = null, secret = '', cfg = null, fetchImpl = fetch } = {}) {
+  // Revoke Google Drive OAuth grant (best-effort) and wipe Drive tokens before cascading user deletion.
+  if (secret) {
+    try {
+      await disconnectUserDrive(db, env, secret, cfg, uid, fetchImpl);
+    } catch {
+      await db.prepare('DELETE FROM drive_connections WHERE user_id = ?').bind(uid).run().catch(() => {});
+    }
+  } else {
+    await db.prepare('DELETE FROM drive_connections WHERE user_id = ?').bind(uid).run().catch(() => {});
+  }
+  // Fetch storage keys before cascading delete removes media_objects rows.
   const { results: mediaRows } = await db.prepare('SELECT kv_key FROM media_objects WHERE user_id = ?').bind(uid).all();
   // Anonymize trainer/lead references in other members' share logs.
   for (const col of ['actor_json', 'peer_json']) {

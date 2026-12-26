@@ -12,7 +12,7 @@ import { issueRecovery, hasPassword } from './auth.js';
 import { readState, readStateMeta, livePresence, records } from './data.js';
 import { appendShareLog } from './tokens.js';
 
-export function adminRoutes({ db, kv, secret, cfg }) {
+export function adminRoutes({ db, kv, secret, cfg, env = null, fetchImpl = fetch }) {
   const adminGuard = async request => {
     const r = await requireAdmin(request, db, secret, cfg, audit);
     return r;
@@ -231,7 +231,7 @@ export function adminRoutes({ db, kv, secret, cfg }) {
         return json(403, { error: 'only the owner can delete an admin' });
       }
       const name = u.name;
-      await removeAccount(db, kv, u.id);
+      await removeAccount(db, kv, u.id, { env, secret, cfg, fetchImpl });
       await audit(db, request, cfg, 'admin.user.delete', { user: a.user, msg: name });
       return json(200, { ok: true, id: u.id });
     },
