@@ -297,6 +297,7 @@ describe('the search lands on a row', () => {
     'account: Passkeys not supported in this browser.', 'reminders: Not supported in this browser.', // a note, not a row to change
     'equipment: Home', // the name of this test's equipment profile
     'about: Rate openGym on the App Store', 'about: Buy me a coffee', 'about: Ko-fi', 'about: GitHub Sponsors', // links out of the app
+    'about: 3D exercise animations & runtime', 'about: 3D gym equipment meshes', // third-party license notices under About
     'gym: Checking…', // the page loading
     'gym-find: Current location', // a search result, not a setting
     'voice: Try it', // plays a sample

@@ -1,0 +1,196 @@
+/* Apple-inspired 3D Exercise Viewer & 682-exercise 3D library styling aligned with openGym tokens. */
+.p3d-card {
+  background: var(--surface);
+  border: 1px solid var(--sep);
+  border-radius: var(--r);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.p3d-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--sep);
+  flex-wrap: wrap;
+}
+
+.p3d-eq {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.p3d-stage-wrap {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  min-height: 260px;
+  max-height: 440px;
+  background: radial-gradient(circle at 50% 42%, var(--surface-2) 0%, var(--bg) 100%);
+  overflow: hidden;
+}
+
+.p3d-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  touch-action: none;
+  outline: none;
+  cursor: grab;
+}
+
+.p3d-canvas:active {
+  cursor: grabbing;
+}
+
+.p3d-reset {
+  position: absolute;
+  top: 10px;
+  inset-inline-end: 10px;
+  z-index: 2;
+  background: rgba(18, 21, 27, 0.72);
+  color: #fff;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 999px;
+  min-height: 32px;
+  padding: 0 11px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: var(--fs-caption);
+  font-weight: 500;
+  cursor: pointer;
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+}
+
+.p3d-hint {
+  position: absolute;
+  bottom: 8px;
+  inset-inline-start: 10px;
+  z-index: 2;
+  font-size: 11px;
+  color: var(--label-2);
+  background: rgba(18, 21, 27, 0.58);
+  color: rgba(255, 255, 255, 0.85);
+  padding: 3px 8px;
+  border-radius: 999px;
+  pointer-events: none;
+}
+
+.p3d-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 20px;
+  text-align: center;
+  background: var(--surface-2);
+}
+
+.p3d-pulse {
+  width: 72px;
+  height: 72px;
+  border-radius: 50%;
+  background: linear-gradient(110deg, var(--surface) 25%, var(--surface-3) 50%, var(--surface) 75%);
+  background-size: 200% 100%;
+  animation: p3d-shimmer 1.3s ease-in-out infinite;
+}
+
+@keyframes p3d-shimmer {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .p3d-pulse { animation: none; }
+}
+
+.p3d-transport {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border-top: 1px solid var(--sep);
+  border-bottom: 1px solid var(--sep);
+  background: var(--surface);
+}
+
+.p3d-scrub {
+  flex: 1;
+  min-width: 0;
+  accent-color: var(--acc);
+  cursor: pointer;
+}
+
+.p3d-frame {
+  font-variant-numeric: tabular-nums;
+  font-size: var(--fs-caption);
+  color: var(--label-2);
+  min-width: 52px;
+  text-align: end;
+}
+
+.p3d-speed {
+  background: var(--surface-2);
+  color: var(--label);
+  border: 1px solid var(--sep);
+  border-radius: 8px;
+  padding: 4px 6px;
+  font-size: var(--fs-caption);
+  font-weight: 600;
+}
+
+.p3d-section {
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.p3d-section + .p3d-section {
+  border-top: 1px solid var(--sep);
+}
+
+.p3d-row-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.p3d-label {
+  font-size: var(--fs-caption);
+  font-weight: 600;
+  color: var(--label-2);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.p3d-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.p3d-chip-mistake.on {
+  background: rgba(255, 59, 48, 0.16);
+  border-color: var(--red);
+  color: var(--red);
+}
+
+.p3d-chip-mistake.good.on {
+  background: rgba(48, 209, 88, 0.16);
+  border-color: var(--green);
+  color: var(--green);
+}

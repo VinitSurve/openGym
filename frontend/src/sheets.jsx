@@ -3,7 +3,10 @@ import { useCircuit } from './store/useCircuit.js'
 import { CircuitResults } from './components/CircuitCard.jsx'
 import { normalizeTempo, repSec } from './lib/tempo.js'
 import { cleanRepHold, REP_HOLD_MAX } from './lib/rep-hold.ts'
-import { Fragment, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, Suspense, lazy, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
+import { match3DForExercise } from './lib/exercises3d.ts'
+
+const LazyPlayer3D = lazy(() => import('./components/Player3D.jsx'))
 import { useStore } from './store/useStore.js'
 import { exView, exUnitPin, exUnitOf, exUnitTag, withExUnit, profileUnit, viewTarget, storedTarget, storedBar, viewEntry, viewRow, shownWeight } from './lib/ex-unit.js'
 import { useUI } from './store/useUI.js'
@@ -1598,12 +1601,27 @@ function ExerciseDetail({ ex, close }) {
   // planned to move.
   const canMerge = !ex.missing && (isCustomEx(ex) || (() => { const p = mergePreview(st, ex.id, null); return p.workouts + p.routines > 0 })())
   const [showOther, setShowOther] = useState(false)
+  const [show3D, setShow3D] = useState(false)
+  const match3D = match3DForExercise(ex)
   return <>
     <div className="row between" style={{ gap: 8, alignItems: 'flex-start' }}>
       <h3 className={'exdetail-name ' + exerciseNameClass(ex)}>{exerciseNameFor(ex)}</h3>
       <FavButton id={ex.id} />
     </div>
-    <Media ex={ex} />
+    {show3D && match3D
+      ? <Suspense fallback={<div className="p3d-card" style={{ padding: 24, textAlign: 'center' }}><div className="small dim">{t('Loading 3D model…')}</div></div>}><LazyPlayer3D exerciseId={match3D} compact /></Suspense>
+      : <Media ex={ex} />}
+    {match3D && (
+      <Button
+        size="sm"
+        variant="tinted"
+        icon={show3D ? 'play' : 'cube'}
+        style={{ marginTop: 8 }}
+        onClick={() => setShow3D(v => !v)}
+      >
+        {show3D ? t('Standard view') : t('3D Demo')}
+      </Button>
+    )}
     <div className="row" style={{ gap: 6, flexWrap: 'wrap', margin: '10px 0' }}>
       {detailTags(ex).map(tg => {
         if (tg.other) {
