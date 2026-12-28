@@ -37,11 +37,16 @@ if [ ! -f "api/coach/core/providers.js" ] || [ ! -f "api/coach/core/categories.j
   echo "Temporarily staged ${COACH_CORE_FILES} shared coach-core modules for Vercel static build"
 fi
 
+LOCK_STAMP="frontend/node_modules/.og-lock.sha256"
+CUR_LOCK_SHA=$(node -e "const c=require('crypto'),fs=require('fs');console.log(c.createHash('sha256').update(fs.readFileSync('frontend/package-lock.json')).digest('hex'))")
+PREV_LOCK_SHA=$(cat "$LOCK_STAMP" 2>/dev/null || true)
+
 if [ ! -d "node_modules" ]; then
   npm ci --ignore-scripts --no-audit --no-fund
 fi
-if [ ! -d "frontend/node_modules" ]; then
+if [ ! -d "frontend/node_modules" ] || [ ! -d "frontend/node_modules/three" ] || [ "$CUR_LOCK_SHA" != "$PREV_LOCK_SHA" ]; then
   (cd frontend && npm ci --ignore-scripts --no-audit --no-fund)
+  printf '%s' "$CUR_LOCK_SHA" > "$LOCK_STAMP"
 fi
 
 rm -rf dist && mkdir -p dist
