@@ -1408,8 +1408,9 @@ describe('Cloudflare Worker integration & security', () => {
       headers: { Origin: VERCEL_ORIGIN, 'Sec-Fetch-Site': 'cross-site' },
     })).status, 200);
 
-    // Tampered HMAC signature and disabled accounts are rejected cleanly with 401
-    const tamperedTok = rotatedTok.slice(0, -1) + (rotatedTok.endsWith('A') ? 'B' : 'A');
+    // Tampered HMAC signature (flip a byte inside the digest, not trailing base64url padding bits) is rejected with 401
+    const [tokPayload, tokSig] = rotatedTok.split('.');
+    const tamperedTok = `${tokPayload}.${tokSig[0] === 'A' ? 'B' : 'A'}${tokSig.slice(1)}`;
     assert.equal((await call(env, 'GET', '/api/me', {
       bearer: tamperedTok,
       headers: { Origin: VERCEL_ORIGIN, 'Sec-Fetch-Site': 'cross-site' },
