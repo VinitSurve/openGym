@@ -391,12 +391,12 @@ export function authRoutes({ db, kv, secret, cfg, env = null, fetchImpl = fetch 
     return Boolean(clean && clean !== selfOrigin && cfg.allowedOriginSet?.has(clean));
   };
   // Issue an HttpOnly session cookie everywhere; additionally return a scoped Bearer session
-  // token ONLY to explicitly allowlisted cross-origin browser frontends (e.g. Vercel PWA -> Workers)
+  // token ('w' kind) ONLY to explicitly allowlisted cross-origin browser frontends (e.g. Vercel PWA -> Workers)
   // so Brave Shields / third-party cookie blocking never strands standalone PWAs in a 401 loop.
   const sessionResponse = async (request, user, ownerOverride = null) => {
     const ownerFlag = ownerOverride !== null ? ownerOverride : await isOwner(user, db, cfg);
     const cookies = await sessionCookie(user, secret, cfg);
-    const token = isCrossOriginAllowed(request) ? await makeSession(user, secret, cfg, 'b') : null;
+    const token = isCrossOriginAllowed(request) ? await makeSession(user, secret, cfg, 'w') : null;
     return json(
       200,
       { user: publicUser(user, cfg, ownerFlag), ...(token ? { token } : {}) },
@@ -409,12 +409,14 @@ export function authRoutes({ db, kv, secret, cfg, env = null, fetchImpl = fetch 
       const s = await sessionOf(request, db, secret, cfg);
       if (!s) return json(401, { error: 'not signed in' });
       const { user } = s;
-      const renew = (s.bearer && s.kind !== 'c' && s.exp - Date.now() < (cfg.sessionDays * 86400000) / 2)
-        || (isCrossOriginAllowed(request) && !s.bearer);
+      const crossOrigin = isCrossOriginAllowed(request);
+      const renew = (s.bearer && s.kind !== 'c' && (s.exp - Date.now() < (cfg.sessionDays * 86400000) / 2 || (crossOrigin && s.kind !== 'w')))
+        || (crossOrigin && !s.bearer);
+      const renewKind = s.bearer && s.kind === 'b' && !crossOrigin ? 'b' : (crossOrigin ? 'w' : 'b');
       const ownerFlag = await isOwner(user, db, cfg);
       return json(200, {
         user: publicUser(user, cfg, ownerFlag),
-        ...(renew ? { token: await makeSession(user, secret, cfg) } : {}),
+        ...(renew ? { token: await makeSession(user, secret, cfg, renewKind) } : {}),
       });
     },
 
@@ -607,7 +609,9 @@ export function authRoutes({ db, kv, secret, cfg, env = null, fetchImpl = fetch 
       if (await lastAdminLeaving(db, cfg, user)) {
         return json(409, { error: 'the last admin cannot leave while other profiles remain', code: 'last-admin' });
       }
-      const paired = s.bearer && s.kind !== 'c';
+      // Only Capacitor paired-device Bearer tokens ('b') may confirm account deletion without
+      // passkey/password step-up when password login is off; web Bearer tokens ('w') always require step-up proof.
+      const paired = s.bearer && s.kind === 'b';
       let proof = 'device';
       if (!(paired && !passwordWayIn(user, cfg))) {
         const p = await proveOwner(db, request, cfg, s, body, 'account-delete');
@@ -1029,8 +1033,16 @@ export function authRoutes({ db, kv, secret, cfg, env = null, fetchImpl = fetch 
         await backoffClear(db, 'acct:acct:' + user.id);
         await audit(db, request, cfg, first ? 'auth.password.set' : 'auth.password.change', { user, msg: p.proof });
         const updatedUser = { ...fresh.user, sv: nextSv };
-        if (s.bearer) return json(200, { ok: true, token: await makeSession(updatedUser, secret, cfg) });
-        return json(200, { ok: true }, { 'Set-Cookie': await sessionCookie(updatedUser, secret, cfg) });
+        const crossOrigin = isCrossOriginAllowed(request);
+        const token = (s.bearer || crossOrigin)
+          ? await makeSession(updatedUser, secret, cfg, s.bearer && s.kind === 'b' && !crossOrigin ? 'b' : 'w')
+          : null;
+        if (s.bearer && !crossOrigin) return json(200, { ok: true, token });
+        return json(
+          200,
+          { ok: true, ...(token ? { token } : {}) },
+          { 'Set-Cookie': await sessionCookie(updatedUser, secret, cfg) },
+        );
       },
 
       'DELETE /api/account/password': async request => {

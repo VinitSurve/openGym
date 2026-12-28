@@ -1369,24 +1369,62 @@ describe('Cloudflare Worker integration & security', () => {
     });
     assert.equal(driveRes.status, 200);
 
-    // Existing cookie session hitting /api/me from allowlisted origin bridges to a Bearer token
+    // Existing cookie session hitting /api/me from allowlisted origin bridges to a 'w' Bearer token
     const meBridge = await call(env, 'GET', '/api/me', {
       cookie: sameCookie,
       headers: { Origin: VERCEL_ORIGIN, 'Sec-Fetch-Site': 'cross-site' },
     });
     assert.equal(meBridge.status, 200);
-    assert.equal(typeof (await meBridge.json()).token, 'string');
+    const bridgeTok = (await meBridge.json()).token;
+    assert.equal(typeof bridgeTok, 'string');
+    assert.equal(bridgeTok.split('.')[0].split(':')[3], 'w');
 
-    // /api/logout/all increments sv and invalidates Bearer tokens immediately
-    const outAll = await call(env, 'POST', '/api/logout/all', {
+    // Web Bearer token ('w') must NOT bypass proveOwner step-up proof on account deletion
+    const delNoProof = await call(env, 'POST', '/api/account/delete', {
+      bearer: bridgeTok,
+      headers: { Origin: VERCEL_ORIGIN, 'Sec-Fetch-Site': 'cross-site' },
+      body: { name: 'SameOriginOwner' },
+    });
+    assert.equal(delNoProof.status, 403);
+    assert.equal((await delNoProof.json()).code, 'current-required');
+
+    // Changing password rotates sv, invalidates previous Bearer token immediately, and returns a fresh 'w' token
+    const pwChange = await call(env, 'POST', '/api/account/password', {
       bearer: vcBody.token,
+      headers: { Origin: VERCEL_ORIGIN, 'Sec-Fetch-Site': 'cross-site' },
+      body: { current: 'strong-password-123', next: 'updated-strong-password-789' },
+    });
+    assert.equal(pwChange.status, 200);
+    const rotatedTok = (await pwChange.json()).token;
+    assert.equal(typeof rotatedTok, 'string');
+    assert.notEqual(rotatedTok, vcBody.token);
+    assert.equal(rotatedTok.split('.')[0].split(':')[3], 'w');
+    assert.equal((await call(env, 'GET', '/api/me', {
+      bearer: vcBody.token,
+      headers: { Origin: VERCEL_ORIGIN, 'Sec-Fetch-Site': 'cross-site' },
+    })).status, 401);
+    assert.equal((await call(env, 'GET', '/api/me', {
+      bearer: rotatedTok,
+      headers: { Origin: VERCEL_ORIGIN, 'Sec-Fetch-Site': 'cross-site' },
+    })).status, 200);
+
+    // Tampered HMAC signature and disabled accounts are rejected cleanly with 401
+    const tamperedTok = rotatedTok.slice(0, -1) + (rotatedTok.endsWith('A') ? 'B' : 'A');
+    assert.equal((await call(env, 'GET', '/api/me', {
+      bearer: tamperedTok,
+      headers: { Origin: VERCEL_ORIGIN, 'Sec-Fetch-Site': 'cross-site' },
+    })).status, 401);
+
+    // /api/logout/all increments sv and invalidates rotated Bearer tokens immediately
+    const outAll = await call(env, 'POST', '/api/logout/all', {
+      bearer: rotatedTok,
       headers: { Origin: VERCEL_ORIGIN, 'Sec-Fetch-Site': 'cross-site' },
       body: {},
     });
     assert.equal(outAll.status, 200);
 
     const meAfter = await call(env, 'GET', '/api/me', {
-      bearer: vcBody.token,
+      bearer: rotatedTok,
       headers: { Origin: VERCEL_ORIGIN, 'Sec-Fetch-Site': 'cross-site' },
     });
     assert.equal(meAfter.status, 401);

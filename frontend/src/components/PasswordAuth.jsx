@@ -13,6 +13,7 @@ import { useUI } from '../store/useUI.js'
 import { t } from '../lib/i18n.js'
 import { dateLocale } from '../lib/i18n-core.ts'
 import { api, webauthnOK, passkeyAssertion, passwordLogin, passwordRegister, passwordResetRedeem } from '../lib/api.js'
+import { setWebSessionToken } from '../lib/web-session.js'
 import { askAddDeviceData } from '../sheets.jsx'
 import { Row, Button } from './ui.jsx'
 import { MOBILE } from '../lib/mobile.js'
@@ -362,7 +363,8 @@ export function PasswordSheet({ status, close, done }) {
     setBusy(true); setErr(null)
     try {
       const proof = withPasskey ? await passkeyAssertion() : { current }
-      await api('/api/account/password', { method: 'POST', body: JSON.stringify({ next, ...proof }) })
+      const res = await api('/api/account/password', { method: 'POST', body: JSON.stringify({ next, ...proof }) })
+      if (res?.token) setWebSessionToken(res.token)
       close(); done()
       toast(t('Password saved. You’re now signed out everywhere else.'))
     } catch (e) { if (!dismissed(e)) setErr(passwordError(e)) }

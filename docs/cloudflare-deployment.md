@@ -100,3 +100,19 @@ The Google Cloud project (`opengym-518907`) currently configures its External OA
 2. Confirm **Authorized domains**, **App homepage**, **Privacy policy link** (`/privacy.html`), and **Developer contact email** are populated and match the deployed openGym origin.
 3. Click **Publish App** to move Publishing Status from **Testing** to **In production** (removes the 7-day refresh token expiration and 100-user cap).
 4. Complete Google's app verification prompt for `https://www.googleapis.com/auth/drive.file` (per-file user-created/opened scope — the narrowest non-full-Drive scope; Google may still request an app homepage/privacy/demo-video check or brand verification for External Production apps before removing the "unverified app" warning).
+
+## 7. Production Cutover Checklist (Vercel + Cloudflare + Windows DATA_DIR)
+
+Progress Photos and the camera remain **strictly optional** and are not required during onboarding, login, or production launch (`google` consent stays in `Testing` until explicitly approved for multi-user publishing).
+
+1. **Confirm legacy Windows `DATA_DIR` decision**:
+   - Inspect whether `db.json` and `state-*.json` exist on the legacy Windows host before cutover (`node scripts/cloudflare/migrate-data.mjs --source <WIN_DATA_DIR> --dry-run` to inspect user counts and `legacyScryptUsers`).
+   - Either run `migrate-data.mjs --remote` against a backed-up D1 snapshot, or obtain explicit approval for a fresh start on `opengym-db`.
+2. **Production Cloudflare Worker & D1 prerequisites (`cloudflare/wrangler.jsonc`)**:
+   - Set exact production Vercel origin in `vars.ALLOWED_ORIGINS` (e.g. exact `https://<prod-app>.vercel.app` domain, never wildcards).
+   - Export pre-cutover production D1 backup (`wrangler d1 export opengym-db --remote --env=""`), apply migrations (`0001`, `0002`), and seed `catalogue_blocklist`.
+   - Set Worker secrets (`SERVER_SECRET`, `SUPABASE_SERVICE_ROLE_KEY`, optional `GOOGLE_CLIENT_ID`/`GOOGLE_CLIENT_SECRET`, optional `VAPID_PRIVATE_KEY`) via `npx wrangler secret put ... --env=""`.
+3. **Production Vercel Frontend**:
+   - Set `VITE_API_BASE=https://opengym.survevinit56.workers.dev` in Vercel Production environment variables so both `app-base.js` and `dist/sw.js` target the production Worker.
+4. **Legacy host retention**:
+   - Keep the Windows self-hosted `DATA_DIR` read-only offline backup intact through the post-cutover observation window for instant rollback (`docs/rollback.md`).
