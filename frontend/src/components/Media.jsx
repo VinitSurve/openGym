@@ -76,10 +76,16 @@ function BuiltinMedia({ ex, id, compact, minimizable, sayAs }) {
   const gif = anim.sources[Math.min(at, Math.max(0, anim.sources.length - 1))] || gifSrc(ex, body)
   const clip = ex.gif && isVideoSrc(gif) ? gif : null
   const clipSrc = useClipInMemory(clip)
+  const [clipReady, setClipReady] = useState(false)
   const mini = minimizable && gifSize === 'mini'
   const hidden = !ex.gif || (minimizable && gifSize === 'off')
   const hasClip = !hidden && failed == null && !anim.still && Boolean(clip && clipSrc)
   const videoRef = useRef(null)
+  useEffect(() => {
+    setClipReady(false)
+    const el = videoRef.current
+    if (el && el.readyState >= 2) setClipReady(true)
+  }, [clipSrc, ex.id])
   useEffect(() => {
     const el = videoRef.current
     if (!hasClip || !el) return
@@ -107,10 +113,11 @@ function BuiltinMedia({ ex, id, compact, minimizable, sayAs }) {
   const showingAnim = failed == null && !anim.still && (hasClip || playing)
   const onError = () => {
     if (showingAnim && at < anim.sources.length - 1) { setTried({ key: sourcesKey, i: at + 1 }); return }
+    setClipReady(false)
     setFailed(showingAnim ? 'gif' : 'all')
   }
   const onTap = () => {
-    if (failed) { setFailed(null); setPlaying(true); setTried({ key: sourcesKey, i: 0 }); return }
+    if (failed) { setFailed(null); setClipReady(false); setPlaying(true); setTried({ key: sourcesKey, i: 0 }); return }
     if (anim.still) return
     // Start the clip here, inside the tap: WebKit lets a muted video play from a user gesture even
     // where it refuses autoplay, and the effect above runs after the gesture is over (Discord,
@@ -119,25 +126,40 @@ function BuiltinMedia({ ex, id, compact, minimizable, sayAs }) {
     if (!playing && hasClip && el) { delete el.dataset.paused; autoplayMuted(el) }
     setPlaying(p => !p)
   }
+  const stillUrl = imgSrc(ex, body)
+  const loadingClip = hasClip && !clipReady
   return (
-    <div className={'exmedia' + (compact ? ' compact' : '') + (mini ? ' mini' : '') + (failed === 'all' ? ' broken' : '')} id={id} onClick={onTap}>
+    <div className={'exmedia catmedia' + (compact ? ' compact' : '') + (mini ? ' mini' : '') + (failed === 'all' ? ' broken' : '')} id={id} onClick={onTap}>
       {failed === 'all'
         ? <div className="exmedia-x"><Icon name="dumbbell" /></div>
         : hasClip
-          // No poster: Android's WebView went back to it at every loop and stalled there (the
-          // still below stands in while the clip loads, so nothing is lost without it).
-          ? <video ref={videoRef} className="catvid" src={clipSrc} autoPlay={playing} muted loop playsInline disablePictureInPicture
-              aria-label={exerciseNameFor(ex)} onError={onError} />
+          // No poster: Android's WebView went back to it at every loop and stalled there. Instead,
+          // show the lightweight 180px WebP still immediately beneath the video and remove it as soon
+          // as `loadeddata` confirms the full animation frame is ready.
+          ? <>
+            {!clipReady && <img className="catstill" decoding="async" draggable={false} src={stillUrl} alt={exerciseNameFor(ex)} />}
+            <video ref={videoRef} className={'catvid' + (clipReady ? ' ready' : '')} src={clipSrc} autoPlay={playing} muted loop playsInline disablePictureInPicture
+              aria-label={exerciseNameFor(ex)} onLoadedData={() => setClipReady(true)} onCanPlay={() => setClipReady(true)} onError={onError} />
+          </>
           : showGif && clip
             // the phone app is still reading the clip into memory: the still holds its place
-            ? <img decoding="async" draggable={false} src={imgSrc(ex, body)} alt={exerciseNameFor(ex)} />
-          : <img decoding="async" draggable={false} src={showGif ? gif : imgSrc(ex, body)} alt={exerciseNameFor(ex)} onError={onError} />}
+            ? <img decoding="async" draggable={false} src={stillUrl} alt={exerciseNameFor(ex)} />
+          : <img decoding="async" draggable={false} src={showGif ? gif : stillUrl} alt={exerciseNameFor(ex)} onError={onError} />}
       {minimizable && (
         // "Barbell Curl: Minimize" for a screen reader: the workout's header has a Minimize of its
         // own, and a superset or a list view has one of these per exercise (P4).
         <button className="giftoggle" aria-label={nameIn(sayAs || exerciseNameText(ex), mini ? t('Expand') : t('Minimize'))} onClick={toggleSize}>
           <Icon name={mini ? 'expand' : 'minimize'} />{mini ? t('Expand') : t('Minimize')}
         </button>
+      )}
+      {!mini && loadingClip && (
+        <span className="exmedia-load" aria-live="polite">{t('Loading animation…')}</span>
+      )}
+      {!mini && failed === 'gif' && (
+        <span className="gifhint" role="button" tabIndex={0} aria-label={t('Retry animation')}
+          onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onTap() } }}>
+          <Icon name="reset" />{t('tap to retry')}
+        </span>
       )}
       {!mini && !failed && !anim.still && (
         // A button for a screen reader and the keyboard too: the whole media area is the tap target.
