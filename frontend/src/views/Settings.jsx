@@ -1397,6 +1397,10 @@ export default function Settings({ page = null, find = null, via = null, entryKe
           title={IS_ANDROID ? t('In Chrome: ⋮ menu → Add to Home screen') : APPLE_UA ? t('In Safari: Share → Add to Home Screen') : t('In Chrome or Edge: the install icon in the address bar')}
           subtitle={t('to install openGym as a full-screen app.') + ' ' + (user ? t('Your data syncs with your profile. Sign in anywhere and it’s there.') : t('Guest data stays on this device, so export a backup now and then!'))} />
       </Section>}
+      <Section title={t('Third-party notices')}>
+        <Row icon="cube" iconTint="var(--indigo)" title={t('3D exercise animations & runtime')} subtitle="MIT License · Copyright © 2026 Mustafa Cihat Aykaş" />
+        <Row icon="dumbbell" iconTint="var(--grey)" title={t('3D gym equipment meshes')} subtitle="gym3d MIT License · Copyright © 2026 devteamdrew" />
+      </Section>
       {/* The version, where the support template tells people to look for it. On the phone
           build there is no address bar and no about box, so without this there is no way to tell
           which build you are running, or whether an update actually installed. */}

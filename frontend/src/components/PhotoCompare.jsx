@@ -10,7 +10,7 @@ import { useLayoutEffect, useRef, useState } from 'react'
 import { t, tn } from '../lib/i18n.js'
 import { fmtDate } from '../lib/format.ts'
 import { compareRows, cellAspect, panBy, pinchZoom, clampZoom, daysApart } from '../lib/photo-compare.js'
-import { useMediaUrl } from './CustomMedia.jsx'
+import { useProgressPhotoSrc } from '../lib/progress-photos.js'
 import { Segmented } from './ui.jsx'
 import Icon from './Icon.jsx'
 
@@ -41,7 +41,7 @@ function zoomedStyle(p, size, pos) {
 // One finger drags the photo, two fingers pinch it bigger or smaller (the wheel does the same with
 // a mouse or a trackpad). Pointers are tracked by hand: touch-action is none on the cell.
 function Cell({ p, size, pos, onPos, urls }) {
-  const { url } = useMediaUrl(p.m)
+  const { url } = useProgressPhotoSrc(p)
   urls.current[p.key] = url
   const fingers = useRef(new Map())
   const gesture = useRef(null)
@@ -84,7 +84,7 @@ function Cell({ p, size, pos, onPos, urls }) {
 }
 
 function Slider({ a, b, size, pos, pct, setPct, urls }) {
-  const before = useMediaUrl(a.m), after = useMediaUrl(b.m)
+  const before = useProgressPhotoSrc(a), after = useProgressPhotoSrc(b)
   urls.current[a.key] = before.url
   urls.current[b.key] = after.url
   const ref = useRef(null)

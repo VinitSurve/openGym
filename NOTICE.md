@@ -188,3 +188,71 @@ store requires for a feature (such as Google Play services' Wearable Data Layer 
 system frameworks), without the Corresponding Source of those libraries. Everything else stays
 under the AGPL: openGym's own source, including the code that talks to these libraries, must
 remain available as the license requires.
+
+
+## 3D Exercise Library & Meshes (`v2.2.4`)
+
+openGym's interactive 3D exercise demonstrations, 682-exercise 3D catalogue metadata, skinned rig
+runtime (`frontend/src/lib/player3d/`), body rigs/skins, and equipment meshes are derived from
+[**talktofit-3d-exercises**](https://github.com/cihataykas/talktofit-3d-exercises) (`v2.2.4`,
+commit `61230a8e997d0199d31db7978fc77ba22f13c1dd`), licensed under the **MIT License** below.
+
+Provenance highlights (from upstream `PROVENANCE.md`):
+- Procedural joint/IK movements (`motions/sets/*.py`), surface muscle regions (`motions/muscles.py`),
+  and mistake variations (`motions/mistakes.py`).
+- Human body rigs and textures (`data/rigs`, `data/skins`).
+- `Three.js` `TTF1` skinned runtime (`web/src/player`).
+
+```
+MIT License
+
+Copyright (c) 2026 Mustafa Cihat Aykaş
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+### Gym Equipment & Machine Meshes (`gym3d`)
+
+Gym machine, bench, and cable tower meshes (`data/equipment/gym-*`) are sourced from
+[**devteamdrew/gym3d**](https://github.com/devteamdrew/gym3d) (commit `6d4d3183bb5e8739a1fef5063fe048bd7049dfdf`),
+licensed under the **MIT License** reproduced below (preserved per `data/equipment/gym3d-LICENSE.txt`).
+
+```
+MIT License
+
+Copyright (c) 2026 devteamdrew
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```

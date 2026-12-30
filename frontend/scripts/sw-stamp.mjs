@@ -29,9 +29,16 @@ export function lazyAssets(bundle) {
   return out.sort()
 }
 
-/** The worker with its build stamp and its list in place of the two placeholders. */
-export function stampSw(source, { stamp, lazy = [] }) {
-  return source
+/** The worker with its optional external API origin in place of the `__API_BASE__` placeholder. */
+export function stampSwApiBase(source, apiBase = '') {
+  return source.replace("'__API_BASE__'", () => JSON.stringify(String(apiBase || '')))
+}
+
+/** The worker with its build stamp and its list (plus optional API origin) in place of placeholders. */
+export function stampSw(source, { stamp, lazy = [], apiBase } = {}) {
+  let out = source
     .replace('__BUILD__', () => stamp)
     .replace("'__LAZY__'", () => JSON.stringify(JSON.stringify(lazy)))
+  if (apiBase !== undefined) out = stampSwApiBase(out, apiBase)
+  return out
 }

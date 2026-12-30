@@ -198,3 +198,75 @@ flowchart LR
 
 GitHub is the home of the project. GitLab is a fast-forward-only mirror. Release steps are in
 [APP_STORES.md](APP_STORES.md) and the [changelog](../CHANGELOG.md) format is described at its top.
+
+---
+
+## Cloudflare-Native Architecture (`cloudflare-native-migration`)
+
+On branch `cloudflare-native-migration`, openGym also runs as a zero-cost, serverless Cloudflare-native deployment with no Windows desktop, no custom domain, and no paid Cloudflare plans or R2 subscription:
+
+```mermaid
+flowchart LR
+  subgraph Clients
+    B["Browser / PWA<br/>(sw.js + IndexedDB)"]
+    M["Capacitor Mobile<br/>(Bearer token)"]
+  end
+
+  subgraph Cloudflare["Cloudflare Free Plan (*.workers.dev)"]
+    SA["Workers Static Assets<br/>(frontend/dist + 180 px media + /demo + /routines)"]
+    W["Cloudflare Worker<br/>Fetch + 1-min Cron Trigger"]
+    D1[("Cloudflare D1<br/>Users, State, Progress Metadata")]
+  end
+
+  subgraph Storage["External Free Storage (No R2, No KV Media)"]
+    SB[("Supabase Storage<br/>Private bucket: opengym-media<br/>App & Shared Library Media <= 50 MiB")]
+    GD[("Google Drive<br/>openGym/Progress Photos/User/&lt;uid&gt;/YYYY/MM/<br/>Personal Progress Photos Only")]
+  end
+
+  B -- "Static files (0 Worker reqs)" --> SA
+  B -- "HTTPS /api/* (Cookie)" --> W
+  M -- "HTTPS /api/* (Bearer)" --> W
+  W --> D1
+  W -- "Service role API" --> SB
+  W -- "User OAuth (drive.file)" --> GD
+  W -. "HTTPS Web Push / OIDC / AI / Webhook" .-> EXT["External HTTPS Services"]
+```
+
+### Feature Inventory & Classification
+
+| Feature / Module | Classification | Cloudflare-Native Implementation |
+|---|---|---|
+| Frontend React 19 + Vite SPA + HashRouter | 1. Directly portable | Built into `dist/`, served via Workers Static Assets |
+| Catalogue exercise media (`180 px`, 13,109 files) | 1. Directly portable | Staged into `dist/exercise-media/` under 20,000 asset limit |
+| PWA (`manifest.json`, `sw.js`, IndexedDB media cache, `sync-merge.ts`) | 1. Directly portable | Preserved verbatim with cache versioning and offline sync queue |
+| Sync conflict resolution (`api/sync-stamps.js`), nudge, queue, wrapped | 1. Directly portable | Imported directly into the Worker |
+| WebAuthn passkeys (`@simplewebauthn/server` v13) | 2. Architectural adaptation | WebCrypto-compatible; challenges & credentials stored in D1 |
+| Session cookies, CSRF, CORS, Bearer tokens | 2. Architectural adaptation | HMAC-SHA256 via WebCrypto; `sv` revocation stored in D1 `users` |
+| User state (`GET/PUT /api/data`, `/api/data/rev`, `/api/nudge-check`) | 2. Architectural adaptation | D1 `user_states` (+ `user_state_chunks` above 750 KB) with optimistic `_rev`/`_wid` |
+| Password auth (`api/password.js`) | 2. Architectural adaptation | PBKDF2-SHA256 (`100k` iterations, `<10 ms` CPU) + legacy scrypt migration via D1 |
+| Rate limiting & lockout (`api/rate-limit.js`) | 2. Architectural adaptation | D1 `rate_limits` table across stateless isolates |
+| Audit log (`api/server.js`) | 2. Architectural adaptation | D1 `audit_log` table with IP masking & retention pruning |
+| Device links, recovery codes, phone pairing, watch relay | 2. Architectural adaptation | D1 tables (`device_links`, `pairings`, `watch_codes`, `watch_links`, `watch_mailboxes`) |
+| Scoped API tokens, Calendar ICS, MCP OAuth 2.1 | 2. Architectural adaptation | D1 tables + WebCrypto + `fetch()` for CIMD |
+| Custom exercise/workout/shared media (`api/media.js`, `cloudflare/src/storage.js`) | 3. External free object storage | **Supabase Storage** (`opengym-media` private bucket, `<= 50 MiB`) + D1 metadata + orphan cleanup; progress photos explicitly blocked from Supabase (`403`) |
+| Private Progress Camera (`ProgressPhotos.jsx`, `cloudflare/src/drive.js`) | 2. / 4. Private camera + Drive OAuth | Live `getUserMedia()` (`Front` / `Side` / `Back`), in-memory preview/retake, resumable upload -> **Google Drive** + D1 `progress_photos` consistency; ZERO gallery picker / IDB / localStorage / Cache Storage persistence |
+| Web Push (`web-push`) + Rest timers + Reminders | 3. Alternative implementation | Zero-dep WebCrypto RFC 8291/8292 (`fetch()`) + D1 `rest_timers` + 1-min Cron Trigger |
+| AI Coach (`api/coach/*`) | 2. / 5. Partial adaptation | HTTPS providers (Anthropic, OpenAI, Gemini, OpenRouter, Compatible, MiniMax) + `fixture` via `fetch()` & `waitUntil()`; local CLI spawns (`claude`/`codex` subprocesses) and ChatGPT-plan loopback OAuth (`POST /api/admin/coach/chatgpt/start` & `/finish`, `COACH_CHATGPT_PLAN=on`, `http://127.0.0.1:1455/auth/callback`) are deliberately omitted in Workers (`AdminCoach.jsx` hides `<ChatGptSignIn />` automatically) |
+| Integrations (`webhook`, `strava`) & Community Library & Trainers | 2. Architectural adaptation | D1 normalized tables + Supabase Storage (`opengym-media`) for shared media + Cron outbox delivery |
+| OIDC login (`api/oidc/*`) | 4. External credentials | Pure WebCrypto JWKS/PKCE; enabled when `OIDC_ISSUER` & `OIDC_CLIENT_ID` configured |
+| Local Unix socket admin CLI (`admin-socket.js`, `recover.js`) | 5. Unsupported in Workers | Replaced by Wrangler D1 commands and authenticated Admin API |
+
+### Static Route & Site Parity Checklist
+
+Comparison between the legacy `main:cloudflare/build.sh` failover bundle (`website/` + `/demo/` + `/routines/`) + self-hosted Node app (`api/server.js`), and the consolidated Cloudflare Workers + Static Assets deployment:
+
+| Route / Capability | Previous Deployment | New Cloudflare Deployment | Notes |
+|---|---|---|---|
+| Authenticated openGym PWA (`/`, `/index.html`, `/sw.js`, `/manifest.json`) | Self-hosted `nginx` + Node `api/server.js` | **Root `/` & `/index.html`** (`200 OK`, `html_handling: none`) | Preserves SW precaching, offline launch, sync |
+| Exercise media catalogue (`/exercise-media/`) | 13,109 180px files in frontend dist | **`/exercise-media/`** (`13,109` 180px files) | Single shared copy under Workers Free 20k cap |
+| Browser Demo (`/demo/`, `/demo/sw.js`) | `dist/demo/` with duplicated media | **`/demo/`** (`VITE_DEMO=1` + `VITE_IMG_BASE=/exercise-media/...`) | Same demo + `X-Frame-Options: SAMEORIGIN` |
+| Community Routines (`/routines/`, `/routines/<slug>/`, `/routines/index.json`) | `dist/routines/` (`scripts/routines/build.mjs`) | **`/routines/`** (21 pages, 13 index entries, 91 stills) | Served directly with clean directory index resolution |
+| Website Landing Page | `/` (`website/index.html`) | **`/site.html`** (`302` from `/site` & `/site/`) | Coexists cleanly with root PWA `/` |
+| Docs, API Ref, About, Brand, Privacy (`docs.html`, `api.html`, `about.html`, `brand.html`, `privacy.html`) | Root `/*.html` | **`/docs.html`, `/api.html`, `/about.html`, `/brand.html`, `/privacy.html`** | Identical static URLs + `styles.css`, `site.js`, `img/*` |
+| Utility / Redirect Pages (`/go/`, `/it/`, `/nfc/`, `/openrouter/`, `/r/`) | Static HTML directories | **Preserved** (`/go/*`, `/it/*`, `/nfc/*`, `/openrouter/*`, `/r/*`) | Directory `index.html` resolution in `worker.js` |
+| Universal Links (`/.well-known/apple-app-site-association`, `assetlinks.json`) | Static `/.well-known/` | **Preserved** via `env.ASSETS` fallback for static GETs | Coexists with MCP OAuth `/.well-known/*` routes |

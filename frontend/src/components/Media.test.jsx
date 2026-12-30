@@ -128,6 +128,29 @@ describe('Media gifSize', () => {
     expect(host.querySelector('.exmedia img')).toBeTruthy()
   })
 
+  it('catalogue MP4 shows WebP still preview immediately, transitions cleanly after loadeddata, and supports tap-to-retry', () => {
+    const mp4Ex = { id: '4209', n: '1 to 2 jump box', gif: '4209.mp4', img: '4209.webp' }
+    act(() => root.render(<Media ex={mp4Ex} />))
+    expect(host.querySelector('.exmedia.catmedia')).toBeTruthy()
+    expect(host.querySelector('.exmedia img.catstill')?.getAttribute('src')).toContain('4209.webp')
+    const vid = host.querySelector('.exmedia video.catvid')
+    expect(vid).toBeTruthy()
+    expect(vid.classList.contains('ready')).toBe(false)
+    expect(host.querySelector('.exmedia-load')?.textContent).toContain('Loading animation')
+
+    // After loadeddata fires, preview still is removed and video becomes visible
+    act(() => { vid.dispatchEvent(new Event('loadeddata')) })
+    expect(host.querySelector('.exmedia img.catstill')).toBeNull()
+    expect(vid.classList.contains('ready')).toBe(true)
+    expect(host.querySelector('.gifhint')?.textContent).toContain('tap to pause')
+
+    // Network/decode failure falls back to still with retry prompt; tapping retries
+    act(() => { vid.dispatchEvent(new Event('error')) })
+    expect(host.querySelector('.gifhint')?.textContent).toContain('tap to retry')
+    act(() => { host.querySelector('.exmedia').click() })
+    expect(host.querySelector('.exmedia video.catvid')).toBeTruthy()
+  })
+
   it('treats a legacy/unknown value as full', () => {
     mocks.S = { gifSize: 'huge' }
     mount({ minimizable: true })
@@ -401,6 +424,7 @@ describe('Media — built-in exercise tap to pause', () => {
     mount({ ex: VIDEO_EX })
     const v = host.querySelector('.exmedia video')
     expect(v).toBeTruthy()
+    act(() => { v.dispatchEvent(new Event('loadeddata')) })
     expect(host.querySelector('.exmedia img')).toBeNull()
     expect(host.querySelector('.gifhint').textContent).toContain('tap to pause')
     const playsBefore = HTMLMediaElement.prototype.play.mock.calls.length

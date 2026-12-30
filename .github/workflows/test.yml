@@ -46,6 +46,7 @@ jobs:
       android: ${{ steps.f.outputs.android == 'true' || github.event_name == 'workflow_dispatch' }}
       catalogue: ${{ steps.f.outputs.catalogue == 'true' || github.event_name == 'workflow_dispatch' }}
       routines: ${{ steps.f.outputs.routines == 'true' || github.event_name == 'workflow_dispatch' }}
+      cloudflare: ${{ steps.f.outputs.cloudflare == 'true' || github.event_name == 'workflow_dispatch' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -133,6 +134,24 @@ jobs:
               - 'catalogue/exercises/**'
               - 'api/coach/core/starter-plans.js'
               - 'api/coach/core/routine-library.js'
+            cloudflare:
+              - '.github/workflows/test.yml'
+              - 'cloudflare/**'
+              - 'scripts/cloudflare/**'
+              - 'scripts/vercel/**'
+              - 'vercel.json'
+              - '.vercelignore'
+              - 'frontend/public/sw.js'
+              - 'scripts/catalogue/stage-media.mjs'
+              - 'scripts/routines/**'
+              - 'routines/**'
+              - 'website/**'
+              - 'api/*.js'
+              - 'api/coach/**'
+              - 'api/integrations/**'
+              - 'api/library/**'
+              - 'api/oidc/**'
+              - 'api/trainers/**'
 
   frontend:
     needs: changes
@@ -568,9 +587,105 @@ jobs:
               | grep -o '<testsuite [^>]*' | sed -E 's/.*name="([^"]*)".*tests="([0-9]+)".*failures="([0-9]+)".*/- JVM: \1: \2 tests, \3 failed/' || true
           } >> "$GITHUB_STEP_SUMMARY"
 
+  # Cloudflare Worker, D1 schema/rollback/seeding, static parity build (/demo, /routines, website), and integration/security suite.
+  cloudflare:
+    needs: changes
+    if: needs.changes.outputs.cloudflare == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            frontend/package-lock.json
+            api/package-lock.json
+            cloudflare/package-lock.json
+      - name: Install workspace dependencies
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          (cd api && npm ci --omit=optional --no-audit --no-fund)
+          (cd frontend && npm ci --ignore-scripts --no-audit --no-fund)
+          (cd cloudflare && npm ci --ignore-scripts --no-audit --no-fund)
+      - name: Syntax check Worker & migration scripts
+        run: |
+          node --check cloudflare/worker.js cloudflare/src/*.js scripts/cloudflare/*.mjs
+          diff -rq api/coach/core scripts/vercel/coach-core
+      - name: Local D1 schema migrations (0001 + 0002), rollback & catalogue blocklist seed
+        run: |
+          yes | npx wrangler d1 migrations apply opengym-db --local --env= -c cloudflare/wrangler.jsonc
+          npx wrangler d1 execute opengym-db --local --env= --file cloudflare/migrations_rollback/0002_rollback.sql -c cloudflare/wrangler.jsonc --yes
+          npx wrangler d1 execute opengym-db --local --env= --file cloudflare/migrations_rollback/0001_rollback.sql -c cloudflare/wrangler.jsonc --yes
+          rm -rf cloudflare/.wrangler/state
+          yes | npx wrangler d1 migrations apply opengym-db --local --env= -c cloudflare/wrangler.jsonc
+          node scripts/cloudflare/seed-catalogue-hashes.mjs --local
+      - name: Worker integration, Supabase Storage, Google Drive & security tests
+        run: |
+          node --test \
+            --test-reporter=spec --test-reporter-destination=stdout \
+            --test-reporter=./scripts/ci/node-test-reporter.mjs --test-reporter-destination=cloudflare/test-results.jsonl \
+            --test-reporter=junit --test-reporter-destination=cloudflare/junit.xml \
+            cloudflare/worker.test.mjs
+      - name: Private Progress Camera & Drive Privacy PWA tests
+        run: |
+          cd frontend && npx vitest run \
+            src/lib/progress-photos.test.js \
+            src/components/PhotoCamera.test.jsx \
+            src/views/ProgressPhotos.test.js \
+            src/views/ProgressPhotos.compare.test.jsx \
+            src/views/ProgressPhotos.delete.test.jsx \
+            src/views/ProgressPhotos.camera.test.jsx \
+            src/views/ProgressPhotos.gallery.test.jsx \
+            src/views/subscreen-header.test.js
+      - name: Synthetic DATA_DIR migration & reconciliation check
+        run: |
+          node -e '
+            const fs = require("node:fs"), path = require("node:path"), crypto = require("node:crypto"), { execFileSync } = require("node:child_process");
+            const src = "/tmp/ci-mig-src", bak = "/tmp/ci-mig-bak";
+            fs.mkdirSync(path.join(src, "uploads/u1"), { recursive: true });
+            const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64");
+            const h = crypto.createHash("sha256").update(png).digest("hex");
+            const dp = crypto.createHash("sha256").update("legacy-day-photo").digest("hex");
+            fs.writeFileSync(path.join(src, `uploads/u1/${h}.png`), png);
+            fs.writeFileSync(path.join(src, `uploads/u1/${dp}.png`), png);
+            fs.writeFileSync(path.join(src, "db.json"), JSON.stringify({ users: [{ id: "u1", name: "CiUser", nameKey: "ciuser", sv: 0, admin: true, owner: true, created: "2026-01-01T00:00:00Z" }] }));
+            fs.writeFileSync(path.join(src, "state-u1.json"), JSON.stringify({ _rev: 1, _wid: "w1", routines: [{ id: "r1", name: "Upper" }], workouts: [{ id: "w1", d: "2026-01-01" }], customEx: [{ id: "c1", name: "Custom", media: { hash: h, mime: "image/png" } }], dayPhotos: { "2026-01-01": { v: [{ m: dp, ts: 1 }] } } }));
+            execFileSync("node", ["scripts/cloudflare/migrate-data.mjs", "--source", src, "--local", "--backup-dir", bak], { stdio: "inherit" });
+            const rep = JSON.parse(fs.readFileSync(path.join(bak, "reconciliation-report.json"), "utf8"));
+            if (rep.domainSummary.missingSourceMedia !== 0 || rep.domainSummary.legacyProgressPhotosExcluded !== 1 || rep.foreignKeyViolations !== 0 || rep.mediaMissing !== 0) process.exit(1);
+          '
+      - name: Frontend typecheck & Cloudflare full static bundle build
+        run: |
+          (cd frontend && npm run typecheck)
+          bash cloudflare/build.sh
+          for f in dist/index.html dist/sw.js dist/manifest.json dist/demo/index.html dist/demo/sw.js dist/routines/index.html dist/routines/index.json dist/site.html dist/docs.html dist/api.html dist/img/home-v2-480.webp dist/.well-known/apple-app-site-association dist/exercise-media/still/0001.webp; do
+            test -f "$f" || { echo "Missing expected asset: $f" >&2; exit 1; }
+          done
+      - name: Wrangler bundle dry-run (production & staging, <3 MiB free cap)
+        run: |
+          npx wrangler deploy --dry-run --env= -c cloudflare/wrangler.jsonc
+          npx wrangler deploy --dry-run --env staging -c cloudflare/wrangler.jsonc
+      - name: Stats
+        if: always()
+        run: node scripts/ci/test-report.mjs --label Cloudflare --root cloudflare --node cloudflare/test-results.jsonl --out stats/cloudflare.json
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        if: always()
+        with:
+          name: stats-cloudflare
+          path: |
+            stats/cloudflare.json
+            cloudflare/junit.xml
+          retention-days: 30
+          if-no-files-found: ignore
+
   # One summary of the numbers of every suite that ran.
   report:
-    needs: [frontend, api, mcp]
+    needs: [frontend, api, mcp, cloudflare]
     if: always() && !cancelled()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -599,7 +714,7 @@ jobs:
   # The single required check. Green when every job that ran passed and the others were
   # skipped because nothing they check changed.
   tests-ok:
-    needs: [changes, frontend, api, mcp, catalogue, routines, images, android]
+    needs: [changes, frontend, api, mcp, catalogue, routines, images, android, cloudflare]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 2

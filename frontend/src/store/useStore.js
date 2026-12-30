@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import { unlink as unlinkNutrition } from '../lib/sister-nutrition.js'
 import { api, setRemoteAuth } from '../lib/api.js'
+import { setWebSessionToken, clearWebSessionToken } from '../lib/web-session.js'
 import { localTZ } from '../lib/format.ts'
 import { t } from '../lib/i18n.js'
 import { registerCustom, healCustomEx } from '../lib/exercises.ts'
@@ -1142,6 +1143,7 @@ export const useStore = create((set, get) => {
   // it sees the new copy, or it joins its own copy of the account into it (QA 2026-10-06).
   const clearLocalSession = () => {
     const hadMedia = keptHashes(get().S).size > 0
+    clearWebSessionToken?.()
     get().setUser(null)
     localStorage.removeItem('gym_guest')
     forgetSync()
@@ -2351,6 +2353,7 @@ export const useStore = create((set, get) => {
         if (cfg?.signed_in === false) throw Object.assign(new Error('not signed in'), { status: 401 })
         const me = await api('/api/me')
         if (!me.user?.id) throw Object.assign(new Error('no user'), { status: 200, code: 'bad-response' })
+        if (typeof me.token === 'string' && me.token) setWebSessionToken?.(me.token)
         get().setUser(me.user, arrived ? { adopt: true } : undefined)
         if (arrived) {
           finishBoot()
@@ -2385,6 +2388,7 @@ export const useStore = create((set, get) => {
         // owes its account changes — the user is gone by then, the owner and the copy are not —
         // unless whoever is here chose to go on as a guest.
         if (e.status === 401 && e.code !== 'cf-access') {
+          clearWebSessionToken?.()
           const kept = !!get().user || (!get().isGuest() && !!localStorage.getItem('gym_owner') && owes())
           get().setUser(null)
           if (kept) failed(e, { pending: owes() })

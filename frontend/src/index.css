@@ -762,10 +762,11 @@ h4.sec{
 :root[data-theme="light"] #tabbar{background:rgba(249,249,251,.94)}
 /* 11px: the minimum text size Apple's HIG gives for iOS (11 pt) */
 #tabbar button{
-  flex:1;display:flex;flex-direction:column;align-items:center;gap:3px;
-  color:var(--label-2);font-size:var(--fs-caption2);font-weight:500;letter-spacing:.005em;padding-top:3px;
+  flex:1;min-width:0;display:flex;flex-direction:column;align-items:center;gap:3px;
+  color:var(--label-2);font-size:var(--fs-caption2);font-weight:500;letter-spacing:.005em;padding:3px 2px 0;
   transition:color var(--fast);
 }
+#tabbar button span:last-child{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 /* The inactive tint is semi-transparent, so wherever two strokes cross inside an
    icon (the calendar's hangers over its frame, the divider's caps on its sides)
    the alpha doubled up and the icon read as a stack of loose layers. Carrying the
@@ -1507,7 +1508,7 @@ button.whdr-gym{color:var(--acc-ink);cursor:pointer}
 .exmedia{position:relative;border-radius:var(--r-lg);overflow:hidden;background:#fff;margin-bottom:12px}
 .exmedia img{width:100%;height:320px;object-fit:contain;display:block}
 .exmedia .gifhint,.exmedia .giftoggle{
-  position:absolute;bottom:9px;display:inline-flex;align-items:center;gap:4px;
+  position:absolute;bottom:9px;z-index:3;display:inline-flex;align-items:center;gap:4px;
   background:rgba(0,0,0,.45);color:#fff;border-radius:99px;padding:5px 11px;
   font-size:var(--fs-caption);font-weight:500;
   -webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px);
@@ -1544,7 +1545,17 @@ button.whdr-gym{color:var(--acc-ink);cursor:pointer}
 .exmedia.compact video{height:120px}
 .exmedia.mini video{height:84px}
 .exmedia:has(> video){background:#000}
-/* a catalogue animation: drawn on white, like the stills next to it */
+/* a catalogue animation: drawn on white, like the stills next to it. Keep 180x180 artwork
+   framed cleanly at <=220px (instead of stretching to 320/380px) while leaving custom user videos
+   at full 320/380px height. Still preview sits cleanly beneath .catvid until loadeddata. */
+.exmedia.catmedia{padding:12px}
+.exmedia.catmedia.compact,.exmedia.catmedia.mini{padding:0}
+.exmedia.catmedia:not(.compact):not(.mini) img,.exmedia.catmedia:not(.compact):not(.mini) video{height:220px;max-width:220px;margin:0 auto;aspect-ratio:1/1;object-fit:contain}
+.exmedia.catmedia .catstill{position:relative;z-index:1}
+.exmedia.catmedia video.catvid{position:relative;z-index:2}
+.exmedia.catmedia video.catvid:not(.ready){position:absolute;inset:12px 0;margin:auto;opacity:0;pointer-events:none}
+.exmedia.catmedia.compact video.catvid:not(.ready),.exmedia.catmedia.mini video.catvid:not(.ready){inset:0}
+.exmedia .exmedia-load{position:absolute;top:9px;inset-inline-start:9px;z-index:3;display:inline-flex;align-items:center;gap:4px;background:rgba(0,0,0,.55);color:#fff;border-radius:99px;padding:4px 10px;font-size:var(--fs-caption);font-weight:500;-webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px);pointer-events:none}
 .exmedia video.catvid,.exmedia:has(> video.catvid){background:#fff}
 
 /* the link to a video or a guide (#246): a quiet action tile under the picture, or in its place.
@@ -1736,6 +1747,26 @@ button.whdr-gym{color:var(--acc-ink);cursor:pointer}
 .pcmp-slider:focus-visible{outline:2px solid var(--acc);outline-offset:3px}
 .pcmp-foot{flex:none;padding:8px 16px 12px;display:flex;flex-direction:column;align-items:center;gap:8px}
 .pcmp-foot .seg{width:min(100%,320px)}
+.pp-drive-card{display:flex;flex-direction:column;gap:8px;margin-bottom:12px}
+.pp-drive-card.pp-warn{border:1px solid var(--red)}
+.pp-drive-row{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.pp-drive-note{font-size:var(--fs-footnote);color:var(--txt2);margin-top:2px;line-height:1.4}
+.pp-drive-btn{flex:none}
+.pp-cat-bar{display:flex;flex-wrap:wrap;gap:10px;justify-content:space-between;margin:8px 0 12px}
+.pp-cat-group{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.pp-cat-lbl{font-size:var(--fs-footnote);color:var(--txt2);font-weight:600}
+.pp-cat-pill{border:1px solid var(--sep);background:var(--card);color:var(--txt);border-radius:99px;padding:5px 12px;font:inherit;font-size:var(--fs-footnote);font-weight:600;cursor:pointer}
+.pp-cat-pill.on{background:var(--acc);color:var(--on-acc,#000);border-color:var(--acc)}
+.pp-cam-wrap{position:absolute;inset:0;display:flex;flex-direction:column;background:#000}
+.pp-cam-wrap .mviewer{position:relative;flex:1;min-height:0}
+.pp-cam-catbar{display:flex;justify-content:center;gap:8px;padding:calc(8px + var(--sat)) 12px 8px;background:#000;z-index:2}
+.pp-upload-stage{position:relative;justify-content:center;align-items:center}
+.pp-upload-panel{flex:none;padding:14px 16px calc(18px + var(--sab));background:rgba(0,0,0,.85)}
+.pp-upload-status{font-size:.9rem;margin-bottom:8px;text-align:center}
+.pp-upload-bar{height:6px;border-radius:99px;background:rgba(255,255,255,.18);overflow:hidden}
+.pp-upload-fill{height:100%;background:var(--acc);transition:width .15s linear}
+.pp-drive-foot{flex:none;padding:6px 16px;text-align:center;font-size:var(--fs-caption);color:rgba(255,255,255,.7)}
+.pp-tile-ph{width:100%;height:100%;display:flex;align-items:center;justify-content:center;font-size:var(--fs-caption);color:var(--txt2);background:var(--card2,var(--card))}
 /* The progress-photo camera: the live view with the earlier photo over it (components/PhotoCamera.jsx). */
 .pp-cam-stage{position:relative;flex:1;min-height:0;overflow:hidden;background:#000;display:flex;align-items:center;justify-content:center;container-type:size}
 /* The frame has the shape of the video frame (--r, width over height), as large as fits the stage: the
@@ -3517,6 +3548,13 @@ button.wl-summary{width:100%;padding:0 0 10px;text-align:start;border-radius:var
   :root[data-theme="light"] .today-row:hover{background:var(--surface-3);background:color-mix(in srgb,var(--surface-2),var(--surface-3) 85%)}
 }
 
+@media (max-width:390px){
+  #tabbar{padding:6px 4px calc(6px + var(--sab))}
+  #tabbar button .icn{font-size:1.4375rem}
+  #tabbar button.start .cir{width:46px;height:46px}
+  #tabbar button.start .cir .icn{font-size:1.5rem}
+}
+
 /* --------------------------------------------------- desktop (≥1000px) --- */
 .cols{display:block}
 @media (min-width:1000px){
@@ -3539,7 +3577,7 @@ button.wl-summary{width:100%;padding:0 0 10px;text-align:start;border-radius:var
   .tiles{grid-template-columns:repeat(4,1fr)}
   .cols .tiles,.center .tiles{grid-template-columns:1fr 1fr}   /* a 300px dialog has no room for four */
   #tabbar{
-    left:50%;right:auto;bottom:16px;transform:translateX(-50%);width:520px;
+    left:50%;right:auto;bottom:16px;transform:translateX(-50%);width:580px;max-width:calc(100vw - 32px);
     border:var(--hair) solid var(--sep-op);border-radius:var(--r-xl);
     padding:7px 10px 9px;box-shadow:0 12px 40px -10px rgba(0,0,0,.5);
   }
@@ -3555,6 +3593,7 @@ button.wl-summary{width:100%;padding:0 0 10px;text-align:start;border-radius:var
   body.totop-on.resting #app{padding-bottom:calc(220px + var(--sab))}
   body.no-tabbar #timer{left:50%;right:auto;bottom:16px;border-radius:var(--r-xl);padding-bottom:10px;box-shadow:0 12px 40px -10px rgba(0,0,0,.5)}
   .exmedia img,.exmedia video{height:380px}
+  .exmedia.catmedia:not(.compact):not(.mini) img,.exmedia.catmedia:not(.compact):not(.mini) video{height:220px;max-width:220px}
   .hm-wrap{display:flex;flex-direction:column;align-items:center}
 }
 
@@ -4940,8 +4979,8 @@ button.wl-summary{width:100%;padding:0 0 10px;text-align:start;border-radius:var
   .conn-bar,.whdr.stick,.stats-index,.gl-sticky,body::before{background:var(--bg)}
   /* The badges over an animation and the dim behind a sheet: no frost, and the badge gets a
      darker pill so its white text no longer depends on what the picture shows behind it. */
-  .exmedia .gifhint,.exmedia .giftoggle,.mback{-webkit-backdrop-filter:none;backdrop-filter:none}
-  .exmedia .gifhint,.exmedia .giftoggle{background:rgba(0,0,0,.8)}
+  .exmedia .gifhint,.exmedia .giftoggle,.exmedia .exmedia-load,.mback{-webkit-backdrop-filter:none;backdrop-filter:none}
+  .exmedia .gifhint,.exmedia .giftoggle,.exmedia .exmedia-load{background:rgba(0,0,0,.8)}
 }
 
 /* #1037: the language on the first screen (components/LanguageChip.jsx), top corner, clear of the

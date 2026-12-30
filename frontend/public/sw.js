@@ -232,6 +232,23 @@ self.addEventListener('notificationclick', e => {
 // server key and tell the server, so the row it holds keeps pointing at this browser. With the
 // device id the page registers with: without one, this browser's rest-timer alert goes to every
 // device of the account until the page's next boot sync sees the missing id and sends it again.
+// Stamped by Vite when built with VITE_API_BASE (e.g. Vercel frontend -> Cloudflare Worker backend).
+const API_ORIGIN = '__API_BASE__'
+const apiOrigin = () => {
+  if (!API_ORIGIN || API_ORIGIN === '__API_' + 'BASE__') return ''
+  try {
+    const u = new URL(API_ORIGIN)
+    if (u.protocol === 'https:' || (u.protocol === 'http:' && /^(localhost|127\.0\.0\.1|\[::1\])$/i.test(u.hostname))) {
+      return u.origin
+    }
+  } catch {}
+  return ''
+}
+const pushSubscribeUrl = () => {
+  const ext = apiOrigin()
+  return ext ? `${ext}/api/push/subscribe` : 'api/push/subscribe'
+}
+
 self.addEventListener('pushsubscriptionchange', e => {
   e.waitUntil((async () => {
     const old = e.oldSubscription || (await self.registration.pushManager.getSubscription())
@@ -239,7 +256,12 @@ self.addEventListener('pushsubscriptionchange', e => {
     if (!key) return
     const sub = e.newSubscription || await self.registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key })
     const deviceId = await caches.open(DEVICE_CACHE).then(c => c.match(DEVICE_URL)).then(r => r ? r.text() : undefined).catch(() => undefined)
-    await fetch('api/push/subscribe', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ subscription: sub.toJSON(), deviceId }) }).catch(() => {})
+    await fetch(pushSubscribeUrl(), {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ subscription: sub.toJSON(), deviceId }),
+    }).catch(() => {})
   })())
 })
 
@@ -268,6 +290,7 @@ self.addEventListener('fetch', e => {
   const url = new URL(e.request.url)
   if (e.request.method !== 'GET' || url.origin !== location.origin) return
   if (url.pathname.startsWith('/api/') || url.pathname.startsWith(API)) return    // never cache auth/data
+  if (url.pathname.includes('/progress-photos')) return                          // never cache private progress photos
 
   if (isMediaPath(url.pathname)) {
     e.respondWith(media(e))

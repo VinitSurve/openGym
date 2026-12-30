@@ -1,8 +1,9 @@
 // Backend + WebAuthn helpers (ported from the vanilla app).
 import { t } from './i18n-core.ts'
 import { MOBILE } from './mobile.js'
-import { appBase } from './app-base.js'
+import { appBase, configuredApiBase } from './app-base.js'
 import { nativeFetch, inAndroidApp } from './capacitor-fetch.js'
+import { setWebSessionToken, clearWebSessionToken, webAuthHeaders } from './web-session.js'
 
 export const IS_APPLE = /iPhone|iPad|iPod|Macintosh/.test(navigator.userAgent)
 export const IS_ANDROID = /Android/.test(navigator.userAgent)
@@ -38,6 +39,10 @@ const remoteHeaders = () => Object.assign({}, accessFor(remoteBase), remoteToken
 export const remoteAuth = () => (remoteBase && remoteToken ? { base: remoteBase, headers: remoteHeaders() } : null)
 
 export { appBase }
+const envApiBase = () => configuredApiBase()
+const webCreds = () => (!remoteBase && envApiBase() ? 'include' : undefined)
+const webCrossOrigin = () => !MOBILE && !remoteBase && !!envApiBase()
+const sendsWebToken = path => !/^\/api\/(login|register)\//.test(path) && path !== '/api/device-link/options' && path !== '/api/device-link/verify' && path !== '/api/health'
 
 // How long one request may take before it counts as no answer at all. A black-holed connection
 // (captive portal, half-open socket, a phone between two networks) never settles on its own, and
@@ -66,12 +71,15 @@ export async function api(path, opts) {
   // there and the change was marked as synced while the server never saw it. status 0, not
   // undefined: this is not "offline", and the store must not show it as such.
   if (MOBILE && !remoteBase) throw failure(t('This phone is not connected to a server.'), 'not-paired', 0)
-  const headers = Object.assign({ 'Content-Type': 'application/json' }, init.headers, remoteHeaders())
+  const webAuth = !remoteBase && sendsWebToken(path) ? webAuthHeaders() : {}
+  const headers = Object.assign({ 'Content-Type': 'application/json' }, webAuth, init.headers, remoteHeaders())
   // A paired phone has an absolute base of its own; everyone else is relative to where the app
   // is served, so a subpath deployment reaches its own API instead of the proxy's root.
-  const url = remoteBase ? remoteBase + path : appBase().replace(/\/$/, '') + path
+  const base = remoteBase || envApiBase() || appBase().replace(/\/$/, '')
+  const url = base + path
+  const creds = webCreds()
   const ms = timeout != null ? timeout : (init.method || 'GET').toUpperCase() === 'GET' ? TIMEOUT_GET_MS : TIMEOUT_MS
-  return request(url, Object.assign({}, init, { headers }), ms)
+  return request(url, Object.assign({}, creds ? { credentials: creds } : {}, init, { headers }), ms)
 }
 
 // One exchange, bounded by `ms`. No status on the timeout, like a fetch that failed outright: to
@@ -151,6 +159,9 @@ async function exchange(url, init) {
   // Cloudflare Access at the edge, not openGym, said no (#1529): it was shown as a plain server
   // error, or as "not openGym" for its login page. Its own words say what to look at.
   if (cfAccessRefusal(r, body)) throw failure(t('Cloudflare Access refused the request'), 'cf-access', r.status)
+  if (r.status === 401 && webCrossOrigin() && init?.headers?.Authorization && body?.error === 'not signed in') {
+    clearWebSessionToken()
+  }
   // The body rides along on the error: a 409 from /api/data carries the server's document.
   if (!r.ok) { const e = new Error(refusal(r.status, body)); e.status = r.status; e.data = body || {}; throw e }
   if (!body) throw failure(t('The server answered with something other than openGym data.'), 'bad-response', r.status)
@@ -175,7 +186,7 @@ export function beacon(path, body) {
    base api() uses and carry the paired phone's Bearer token the same way (the server's CORS
    answer allows it for GET and PUT); both refuse to run on a phone without a server, like api(). */
 
-const mediaUrl = path => (remoteBase ? remoteBase + path : appBase().replace(/\/$/, '') + path)
+const mediaUrl = path => (remoteBase || envApiBase() || appBase().replace(/\/$/, '')) + path
 const mediaHeaders = remoteHeaders
 const notPaired = () => failure(t('This phone is not connected to a server.'), 'not-paired', 0)
 const timedOut = () => failure(t('The server did not answer in time.'), 'timeout')
@@ -205,10 +216,12 @@ export async function apiBlob(path, { expectSize, idleMs = 30000, fetchImpl = gl
   const orStall = p => { p.catch(() => {}); return Promise.race([p, stall]) }
   arm()
   try {
-    const r = await orStall(fetchImpl(mediaUrl(path), { headers: mediaHeaders(), cache: 'no-store', ...(ctl ? { signal: ctl.signal } : {}) }))
+    const creds = webCreds()
+    const r = await orStall(fetchImpl(mediaUrl(path), { headers: { ...webAuthHeaders(), ...mediaHeaders() }, cache: 'no-store', ...(creds ? { credentials: creds } : {}), ...(ctl ? { signal: ctl.signal } : {}) }))
     if (!r.ok) {
       let body = null
       try { body = await r.json() } catch { /* not JSON: a proxy's page */ }
+      if (r.status === 401 && webCrossOrigin() && body?.error === 'not signed in') clearWebSessionToken()
       throw Object.assign(new Error(refusal(r.status, body)), { status: r.status, code: (body && body.code) || 'http', data: body || {} })
     }
     const announced = Number(r.headers?.get?.('content-length'))
@@ -248,6 +261,7 @@ export function apiUpload(path, blob, mime, { onProgress, idleMs = 60000, XHR = 
   if (MOBILE && !remoteBase) return Promise.reject(notPaired())
   return new Promise((resolve, reject) => {
     const xhr = new XHR()
+    if (webCreds()) xhr.withCredentials = true
     let timer = null
     let idle = false
     const arm = () => { clearTimeout(timer); timer = setTimeout(() => { idle = true; xhr.abort() }, idleMs) }
@@ -483,6 +497,7 @@ export async function passkeyRegister(name, code) {
   const { cid, options } = await api('/api/register/options', { method: 'POST', body: JSON.stringify({ name, code: code || '' }) })
   const cred = await navigator.credentials.create({ publicKey: toCreationOptions(options) })
   const res = await api('/api/register/verify', { method: 'POST', body: JSON.stringify({ cid, credential: credToJSON(cred) }) })
+  if (res?.token) setWebSessionToken(res.token)
   return res.user
 }
 // One passkey ceremony, not yet sent anywhere: /api/login/verify turns it into a sign-in, and
@@ -496,6 +511,7 @@ export async function passkeyAssertion({ signal } = {}) {
 }
 export async function passkeyLogin() {
   const res = await api('/api/login/verify', { method: 'POST', body: JSON.stringify(await passkeyAssertion()) })
+  if (res?.token) setWebSessionToken(res.token)
   return res.user
 }
 // A creation ceremony on options the server has already handed out: another passkey for a
@@ -516,13 +532,19 @@ const post = (path, body) => api(path, { method: 'POST', body: JSON.stringify(bo
 // the server matches against the profile's sign-in e-mail when it holds an "@" and against the
 // name otherwise — so the app and a server a version apart still understand each other.
 export async function passwordLogin(name, password) {
-  return (await post('/api/login/password', { name, password })).user
+  const res = await post('/api/login/password', { name, password })
+  if (res?.token) setWebSessionToken(res.token)
+  return res.user
 }
 // `email` is optional, and sent only when there is one: a server from before the field would
 // otherwise ignore it without a word, which is the same thing.
 export async function passwordRegister(name, password, code, email) {
-  return (await post('/api/register/password', { name, password, code: code || '', ...(email ? { email } : {}) })).user
+  const res = await post('/api/register/password', { name, password, code: code || '', ...(email ? { email } : {}) })
+  if (res?.token) setWebSessionToken(res.token)
+  return res.user
 }
 export async function passwordResetRedeem(name, code, next) {
-  return (await post('/api/login/password-reset', { name, code, next })).user
+  const res = await post('/api/login/password-reset', { name, code, next })
+  if (res?.token) setWebSessionToken(res.token)
+  return res.user
 }
